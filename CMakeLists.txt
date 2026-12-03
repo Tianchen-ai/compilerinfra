@@ -55,8 +55,8 @@ if(COMPILERINFRA_LINK_MLIR_DYLIB)
 else()
   target_link_libraries(CompilerInfraCore PUBLIC
     MLIRParser MLIRBytecodeWriter MLIRPass MLIRAnalysis MLIRArithDialect
-    MLIRInferIntRangeInterface MLIRLoopLikeInterface MLIRSideEffectInterfaces
-    MLIRViewLikeInterface MLIRIR LLVMSupport)
+    MLIRMemRefDialect MLIRInferIntRangeInterface MLIRLoopLikeInterface
+    MLIRSideEffectInterfaces MLIRViewLikeInterface MLIRIR LLVMSupport)
 endif()
 
 add_library(CompilerInfraLLVMIR INTERFACE)
