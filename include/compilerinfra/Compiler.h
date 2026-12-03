@@ -130,10 +130,12 @@ public:
 private:
   friend class Session;
   friend class Assembly;
-  static llvm::Expected<Compiler> create(Frontend frontend,
-                                         std::vector<Exit> exits,
-                                         llvm::json::Object description);
+  static llvm::Expected<Compiler>
+  create(Frontend frontend, std::vector<Exit> exits,
+         llvm::json::Object description,
+         std::vector<std::shared_ptr<void>> pluginHandles);
   struct Definition {
+    std::vector<std::shared_ptr<void>> pluginHandles;
     Frontend frontend;
     std::vector<Exit> exits;
     llvm::json::Object description;

@@ -7,6 +7,12 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <filesystem>
+#ifndef _WIN32
+#include <dlfcn.h>
+#else
+#include <windows.h>
+#endif
 #include <mutex>
 #include <new>
 #include <random>
@@ -23,6 +29,7 @@ static std::string nextId() {
 }
 struct ci_compiler {
   std::shared_ptr<const Assembly> assembly;
+  std::shared_ptr<const Object> baseManifest;
   std::shared_ptr<const Object> manifest;
   Compiler compiler;
   const std::string id = nextId();
@@ -77,6 +84,22 @@ static llvm::Error merge(Object &base, const Object &delta) {
     }
   }
   for (auto &[section, scopes] : delta) {
+    if (section == "plugins" || section == "disabled_plugins") {
+      const auto *items = scopes.getAsArray();
+      if (!items || !llvm::all_of(*items, [](const auto &v) {
+            return v.getAsString() && !v.getAsString()->empty();
+          }))
+        return llvm::createStringError(section.str() +
+                                       " requires an array of names or paths");
+      llvm::json::Array list;
+      if (section == "plugins" && base.getArray(section))
+        list = *base.getArray(section);
+      for (auto &v : *items)
+        if (!llvm::is_contained(list, v))
+          list.push_back(v);
+      base[section] = std::move(list);
+      continue;
+    }
     if (section == "reuse") {
       base[section] = scopes;
       continue;
@@ -134,8 +157,46 @@ public:
   }
 };
 } // namespace compilerinfra
-static const char *openConfigured(std::shared_ptr<const Assembly> assembly,
-                                  std::shared_ptr<const Object> manifest,
+static llvm::Error discover(Assembly &assembly, llvm::StringRef product) {
+  namespace fs = std::filesystem;
+#ifdef _WIN32
+  HMODULE mod;
+  if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                              GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                          reinterpret_cast<LPCWSTR>(&ci_manifest), &mod))
+    return llvm::createStringError("cannot locate product library");
+  wchar_t filename[32768];
+  if (!GetModuleFileNameW(mod, filename, 32768))
+    return llvm::createStringError("cannot locate product library");
+  fs::path lib(filename);
+#else
+  Dl_info info{};
+  if (!dladdr(reinterpret_cast<void *>(&ci_manifest), &info))
+    return llvm::createStringError("cannot locate product library");
+  fs::path lib(info.dli_fname);
+#endif
+  auto dir = lib.parent_path() / (product.str() + ".plugins");
+  std::error_code ec;
+  fs::directory_iterator it(dir, ec), end;
+  if (ec == std::errc::no_such_file_or_directory)
+    return llvm::Error::success();
+  std::vector<fs::path> files;
+  for (; !ec && it != end; it.increment(ec)) {
+    auto ext = it->path().extension();
+    if ((ext == ".so" || ext == ".dylib" || ext == ".dll") &&
+        it->is_regular_file(ec))
+      files.push_back(it->path());
+  }
+  if (ec)
+    return llvm::createStringError(ec, "scanning %s", dir.string().c_str());
+  llvm::sort(files);
+  for (auto &file : files)
+    if (auto err = assembly.loadPlugin(file.string()))
+      return err;
+  return llvm::Error::success();
+}
+static const char *openConfigured(const ci_compiler *parent,
+                                  std::shared_ptr<const Object> baseManifest,
                                   Object config, const char *changes,
                                   ci_compiler **out) {
   auto delta = llvm::json::parse(changes ? changes : "{}");
@@ -145,10 +206,44 @@ static const char *openConfigured(std::shared_ptr<const Assembly> assembly,
     return ::strdup("configuration must be an object");
   if (auto e = merge(config, *delta->getAsObject()))
     return error(std::move(e));
+  std::shared_ptr<const Assembly> assembly;
+  std::shared_ptr<const Object> manifest;
+  if (parent && !delta->getAsObject()->get("plugins") &&
+      !delta->getAsObject()->get("disabled_plugins")) {
+    assembly = parent->assembly;
+    manifest = parent->manifest;
+  } else {
+    auto a = parent ? std::make_shared<Assembly>(*parent->assembly)
+                    : std::make_shared<Assembly>();
+    auto m = std::make_shared<Object>(*baseManifest);
+    if (!parent) {
+      ci_register(*a);
+      if (auto err = discover(*a, *m->getObject("product")->getString("name")))
+        return error(std::move(err));
+    }
+    for (const char *key : {"plugins", "disabled_plugins"})
+      if (auto *value = config.get(key)) {
+        const auto *a = value->getAsArray();
+        if (!a || !llvm::all_of(*a, [](const auto &v) {
+              return v.getAsString() && !v.getAsString()->empty();
+            }))
+          return error(llvm::createStringError(
+              std::string(key) + " requires an array of nonempty strings"));
+      }
+    const auto &requests = parent ? *delta->getAsObject() : config;
+    if (auto paths = requests.getArray("plugins"))
+      for (auto &path : *paths)
+        if (auto err = a->loadPlugin(*path.getAsString()))
+          return error(std::move(err));
+    if (auto err = a->configurePlugins(*m, config))
+      return error(std::move(err));
+    assembly = std::move(a);
+    manifest = std::move(m);
+  }
   auto linked = InstalledProduct::link(*assembly, *manifest, config);
   if (!linked)
     return error(linked.takeError());
-  *out = new ci_compiler{assembly, manifest, std::move(*linked)};
+  *out = new ci_compiler{assembly, baseManifest, manifest, std::move(*linked)};
   return nullptr;
 }
 extern "C" {
@@ -163,9 +258,7 @@ const char *ci_open(const char *changes, ci_compiler **out) {
   if (!raw)
     return error(raw.takeError());
   auto manifest = std::make_shared<Object>(std::move(*raw->getAsObject()));
-  auto assembly = std::make_shared<Assembly>();
-  ci_register(*assembly);
-  return openConfigured(assembly, manifest,
+  return openConfigured(nullptr, manifest,
                         *manifest->getObject("configuration"), changes, out);
 }
 const char *ci_derive(const ci_compiler *parent, const char *delta,
@@ -173,7 +266,7 @@ const char *ci_derive(const ci_compiler *parent, const char *delta,
   if (!parent || !out)
     return ::strdup("missing compiler handle");
   *out = nullptr;
-  return openConfigured(parent->assembly, parent->manifest,
+  return openConfigured(parent, parent->baseManifest,
                         *parent->compiler.describe().getObject("configuration"),
                         delta, out);
 }
@@ -261,22 +354,30 @@ static const char *compile(const ci_compiler *c, const char *exit,
           if (const auto *exObj = exitsObj->getObject(exit))
             if (auto cp = exObj->getString("calibration_profile"))
               calProfile = cp->str();
-        *events = copy(serialize(Object{{"compilation_id", id},
-                                        {"candidate", c->id},
-                                        {"error", failure ? failure : ""},
-                                        {"exit", exit},
-                                        {"calibration_profile", calProfile},
-                                        {"root_sha256", root},
-                                        {"input_sha256", inputHash}, {"artifact_sha256", artifactHash},
-                                        {"after", after ? after : ""},
-                                        {"through", through ? through : ""},
-                                        {"package_sha256", packageHash},
-                                        {"identity", Object{{"compilation_id", id}, {"compiler_candidate", c->id},
-                                                           {"artifact_sha256", artifactHash}, {"decisions", std::move(decisions)}}},
-                                        {"numerical_permissions", std::move(numericalPermissions)},
-                                        {"product_default", defaultPolicy()}, {"configuration", configuration()},
-                                        {"fingerprint", manifestFingerprint()},
-                                        {"events", std::move(log)}}));
+        Object report{
+            {"compilation_id", id},
+            {"candidate", c->id},
+            {"error", failure ? failure : ""},
+            {"exit", exit},
+            {"calibration_profile", calProfile},
+            {"root_sha256", root},
+            {"input_sha256", inputHash},
+            {"artifact_sha256", artifactHash},
+            {"after", after ? after : ""},
+            {"through", through ? through : ""},
+            {"package_sha256", packageHash},
+            {"identity", Object{{"compilation_id", id},
+                                {"compiler_candidate", c->id},
+                                {"artifact_sha256", artifactHash},
+                                {"decisions", std::move(decisions)}}},
+            {"numerical_permissions", std::move(numericalPermissions)},
+            {"product_default", defaultPolicy()},
+            {"configuration", configuration()},
+            {"fingerprint", manifestFingerprint()},
+            {"events", std::move(log)}};
+        if (after)
+          report["replayed_from"] = after;
+        *events = copy(serialize(std::move(report)));
       } else if (!failure)
         *events = copy(serialize(std::move(log)));
     }
@@ -291,15 +392,13 @@ static const char *compile(const ci_compiler *c, const char *exit,
         known.insert(cp.root);
     if (origin) {
       auto provided = llvm::StringRef(origin).lower();
-      if (provided.size() != 64 || !llvm::all_of(provided, llvm::isHexDigit) ||
-          (!known.empty() && !known.count(provided)))
+      if (provided.size() != 64 || !llvm::all_of(provided, llvm::isHexDigit))
         return finish(::strdup("invalid root SHA-256 for checkpoint"));
       root = std::move(provided);
     } else if (known.size() == 1)
       root = *known.begin();
-    else if (trace)
-      return finish(
-          ::strdup("supply root_sha256 for external or ambiguous checkpoint"));
+    else
+      root = inputHash;
   }
   SessionOptions opts;
   if (events)
@@ -377,12 +476,19 @@ static const char *compile(const ci_compiler *c, const char *exit,
         {"fingerprint", manifestFingerprint()},
         {"provenance", buildProvenance()}}));
   if (package && !through) {
-    auto header = serialize(Object{{"compilation_id", id}, {"compiler_candidate", c->id},
-        {"artifact_sha256", artifactHash}, {"decisions", llvm::json::Array(decisions)},
-        {"numerical_permissions", Object(numericalPermissions)},
-        {"root_sha256", root}, {"exit", exit}, {"configuration", configuration()},
-        {"fingerprint", manifestFingerprint()},
-        {"provenance", buildProvenance()}});
+    Object metadata{{"compilation_id", id},
+                    {"compiler_candidate", c->id},
+                    {"artifact_sha256", artifactHash},
+                    {"decisions", llvm::json::Array(decisions)},
+                    {"numerical_permissions", Object(numericalPermissions)},
+                    {"root_sha256", root},
+                    {"exit", exit},
+                    {"configuration", configuration()},
+                    {"fingerprint", manifestFingerprint()},
+                    {"provenance", buildProvenance()}};
+    if (after)
+      metadata["replayed_from"] = after;
+    auto header = serialize(std::move(metadata));
     auto contents = std::string("CIMEAS1\n") + llvm::utostr(header.size()) + "\n" + header;
     contents.append(bytes->data(), bytes->size());
     packageHash = hash(contents.data(), contents.size());
@@ -429,5 +535,14 @@ const char *ci_compile_trace(const ci_compiler *c, const char *exit,
                              ci_buffer *out, ci_buffer *report) {
   return compile(c, exit, input, size, after, through, text, out, report, true,
                  root);
+}
+const char *ci_compile_replay(const ci_compiler *c, const char *exit,
+                              const char *after, const void *input, size_t size,
+                              const char *root, ci_buffer *out,
+                              ci_buffer *report) {
+  if (!after || !*after)
+    return ::strdup("replay requires an input boundary");
+  return compile(c, exit, input, size, after, nullptr, false, out, report, true,
+                 root, nullptr, true);
 }
 }

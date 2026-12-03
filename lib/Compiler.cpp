@@ -66,9 +66,10 @@ static llvm::Error validateExit(const Exit &exit) {
   return llvm::Error::success();
 }
 
-llvm::Expected<Compiler> Compiler::create(Frontend frontend,
-                                          std::vector<Exit> exits,
-                                          llvm::json::Object description) {
+llvm::Expected<Compiler>
+Compiler::create(Frontend frontend, std::vector<Exit> exits,
+                 llvm::json::Object description,
+                 std::vector<std::shared_ptr<void>> pluginHandles) {
   if (!frontend.import || exits.empty())
     return createStringError("compiler needs an importer and an exit");
   llvm::StringSet<> names;
@@ -89,8 +90,9 @@ llvm::Expected<Compiler> Compiler::create(Frontend frontend,
       }
     }
   }
-  return Compiler(std::make_shared<Definition>(Definition{
-      std::move(frontend), std::move(exits), std::move(description)}));
+  return Compiler(std::make_shared<Definition>(
+      Definition{std::move(pluginHandles), std::move(frontend),
+                 std::move(exits), std::move(description)}));
 }
 
 llvm::ArrayRef<Exit> Compiler::exits() const { return definition->exits; }

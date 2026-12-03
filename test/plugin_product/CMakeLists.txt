@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.22)
+project(sample_product LANGUAGES C CXX)
+if(NOT COMMAND compilerinfra_product)
+  find_package(CompilerInfra 0.6.0 EXACT REQUIRED CONFIG)
+endif()
+compilerinfra_product()

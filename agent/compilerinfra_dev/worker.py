@@ -51,17 +51,35 @@ def serve(pipe, path, profile):
                         catalogs.pop(key).close()
                     handles.pop(key).close()
                     result = None
+                elif op == "compare_output":
+                    compiler = handles[key]
+                    source = args["source"]
+                    if args["author_input"]:
+                        source = compiler.root_ir(source)
+                    if args["through"]:
+                        result = compiler.compile(source, exit=args["exit"], through=args["through"], text=True)
+                    else:
+                        _, receipt = compiler.compile_runtime(source, exit=args["exit"])
+                        result = receipt["artifact_sha256"]
                 elif op == "compile":
                     if args.pop("author_input", False):
                         args["source"] = handles[key].root_ir(args["source"])
                     try:
-                        if args.get("explain") and not args.get("through") and not args.get("after"):
+                        if args.get("after") and not args.get("through"):
+                            package, report = handles[key].compile_replay(
+                                args["source"], exit=args["exit"], after=args["after"],
+                                root_sha256=args.get("root_sha256"),
+                            )
+                            result = (package, report) if args.get("explain") else package
+                        elif args.get("explain") and not args.get("through"):
                             result = handles[key].compile_measured(args["source"], exit=args["exit"])
                         else:
                             result = handles[key].compile(**args)
                         if not args.get("explain"):
                             result = (result, handles[key].last_compilation_id)
                     except CompilationError as exc:
+                        if not args.get("explain"):
+                            raise
                         result = (None, exc.report)
                 elif op == "doctor":
                     result = handles[key].doctor()

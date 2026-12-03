@@ -128,7 +128,10 @@ class Scope:
             for file in self.library.parent.iterdir():
                 if file == self.library or file.name == self.library.name + ".python":
                     shutil.copy2(file, dest / file.name)
-                elif file.name == self.library.name.removeprefix("lib").split(".so")[0] + ".assets":
+                elif file.name in {
+                    self.library.name.removeprefix("lib").split(".so")[0] + suffix
+                    for suffix in (".assets", ".plugins")
+                }:
                     shutil.copytree(file, dest / file.name)
                 else:
                     (dest / file.name).symlink_to(file)
@@ -376,10 +379,63 @@ class Scope:
         self.observations[cid] = (report, c.description, artifact)
         if report["error"]:
             raise ValueError(f"{cid}: {report['error']}")
-        if artifact.startswith(b"CIMEAS1\n"):
+        if not after and artifact.startswith(b"CIMEAS1\n"):
             from compilerinfra.measured import unpack
             _, artifact = unpack(artifact)
         return artifact, cid
+
+    async def ir_replay(self, input, exit, after, compiler="base", workload=None, output_dir=None):
+        if (workload is None) != (output_dir is None):
+            raise ValueError("measurement requires both workload and output_dir")
+        _, cid = self.compile(compiler, Path(input).read_bytes(), exit, after=after)
+        report = self.observations[cid][0]
+        result = {"compilation_id": cid, "artifact_sha256": report["artifact_sha256"]}
+        if workload is not None:
+            result["measurement"] = await self.measure(compiler, workload, output_dir, cid)
+        return result
+
+    def verify_plugin(self, component, input, exit, compiler="base", check_boundary=None,
+                      author_input=False, baseline=None):
+        key = self.key(compiler)
+        candidate = self.values[key]
+        description = candidate.description
+        components = description["components"]
+        stages = description["exits"][exit]["path"]
+        if component in components and components[component]["kind"] == "contribution":
+            boundary = check_boundary or components[component]["at"]
+            config = {"exits": {exit: {"optimizations": {component: False}}}}
+        else:
+            name = component.removeprefix("plugin/")
+            unit = "plugin/" + name
+            if not any(p["name"] == name for p in description.get("plugins", [])):
+                raise ValueError(f"unknown enabled plugin or contribution: {component}")
+            points = {c["at"] for c in components.values() if c["unit"] == unit}
+            boundary = check_boundary or next((s for s in reversed(stages) if s in points), stages[-1])
+            config = {"disabled_plugins": [*description["configuration"].get("disabled_plugins", []), name]}
+        if boundary not in stages:
+            raise ValueError(f"{boundary} is outside the compilation path of {exit}")
+        source = Path(input).read_bytes()
+        def compile_at(worker, handle, at):
+            return worker.call("compare_output", handle, source=source, exit=exit,
+                               through=at, author_input=author_input)
+
+        worker = candidate.worker
+        off = uuid4().hex
+        worker.call("derive", off, parent=key, configuration=config)
+        try:
+            disabled_ir = compile_at(worker, off, boundary)
+            if baseline is not None:
+                base = self.key(baseline)
+                if disabled_ir != compile_at(self.values[base].worker, base, boundary):
+                    raise ValueError(f"disabled {component} differs from baseline at {boundary}")
+            changed = disabled_ir != compile_at(worker, key, boundary)
+            enabled_hash = compile_at(worker, key, None)
+            disabled_hash = compile_at(worker, off, None)
+            return dict(component=component, boundary=boundary, ir_changed=changed,
+                        artifact_changed=enabled_hash != disabled_hash,
+                        enabled_artifact_sha256=enabled_hash, disabled_artifact_sha256=disabled_hash)
+        finally:
+            worker.call("discard", off)
 
     def impact(self, id, component, compilation_id=None):
         report = None

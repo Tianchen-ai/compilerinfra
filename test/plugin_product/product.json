@@ -1,0 +1,8 @@
+{
+  "name": "sample_product", "version": "0.1.0", "compilerinfra": "0.6.0",
+  "levels": [{"name": "algorithm", "responsibility": "Integer arithmetic"}],
+  "nodes": [{"level": "algorithm", "name": "math", "parent": "entry", "contract": "Integer constants", "boundaries": ["imported", "selected"]}],
+  "exits": [{"name": "text", "at": "math@selected", "description": "Print arithmetic", "boundaries": ["ready"]}],
+  "runtimes": ["text"], "frontend": {"language": "mlir", "entry": "author:root_ir"},
+  "configuration": "default.json", "build": {"configure_args": []}, "install": {"python": "python3"}
+}

@@ -37,8 +37,10 @@ class Catalog:
             compilation_id: str | None = None,
         ):
             """Inspect the installed compiler layout, source locations, plugins, and optional compilation permissions."""
+            description = layout(compiler)
             out = dict(
-                layout(compiler),
+                description,
+                native_plugins=description.get("plugins", []),
                 source_locations=scope.source_locations(compiler),
                 **self.plugins(compiler),
             )
@@ -139,6 +141,21 @@ class Catalog:
         action("compile", compile_ir)
         if scope.profile == "runtime":
             return
+
+        async def ir_replay(input: str, exit: str, after: str, compiler: str = "base",
+                            workload: Any = None, output_dir: str | None = None):
+            """Replay edited MLIR and optionally measure its emitted artifact in Bench."""
+            return await scope.ir_replay(input, exit, after, compiler, workload, output_dir)
+
+        def verify_plugin(component: str, input: str, exit: str, compiler: str = "base",
+                          check_boundary: str | None = None, author_input: bool = False,
+                          baseline: str | None = None):
+            """Compare enabled and disabled IR and artifacts without running a workload."""
+            return scope.verify_plugin(component, input, exit, compiler, check_boundary,
+                                       author_input, baseline)
+
+        action("ir-replay", ir_replay)
+        action("verify-plugin", verify_plugin)
 
         def derive(
             configuration: dict | None = None,

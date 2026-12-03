@@ -147,6 +147,16 @@ llvm::Error collect(const Object &manifest, const Unit &u, Components &c) {
                                at);
     if (auto e = c.record(at, u.id, at, "boundary", b.source))
       return e;
+    Object gate;
+    auto list = [&](llvm::StringRef key, const auto &values) {
+      if (!values.empty())
+        gate[key] = Array(values);
+    };
+    list("allowed_dialects", b.value.gate.allowedDialects);
+    list("illegal_dialects", b.value.gate.illegalDialects);
+    list("illegal_ops", b.value.gate.illegalOps);
+    if (!gate.empty())
+      (*c.catalog.getObject(at))["dialect_gate"] = std::move(gate);
     c.boundaries[at] = &b;
   }
   if (u.exit) {
@@ -247,7 +257,10 @@ llvm::Error collect(const Object &manifest, const Unit &u, Components &c) {
     auto prefix=field(*units.getObject(u.id),"directory")+"/cost/";
     llvm::SmallString<128> path(s.file);
     llvm::sys::path::remove_dots(path,true);
-    if(!llvm::StringRef(path).starts_with(prefix))return createStringError(u.id+": cost model must register from "+prefix+"; got "+s.file);
+    if (!llvm::StringRef(u.id).starts_with("plugin/") &&
+        !llvm::StringRef(path).starts_with(prefix))
+      return createStringError(u.id + ": cost model must register from " +
+                               prefix + "; got " + s.file);
     auto id = u.qualify(v.name);
     if (!v.estimate || v.version.empty())
       return createStringError(id + ": missing estimator or version");
@@ -379,6 +392,8 @@ llvm::Expected<DecisionChoice> choiceFor(const Object &settings,
 llvm::Error checkConfiguration(const Object &config, const Object &manifest,
                                const Components &c) {
   for (auto &[group, entries] : config) {
+    if (group == "plugins" || group == "disabled_plugins")
+      continue;
     if (group == "reuse") {
       auto v = entries.getAsString();
       if (v != "native" && v != "vendor" && v != "library")
@@ -415,6 +430,17 @@ llvm::Error checkConfiguration(const Object &config, const Object &manifest,
           continue;
         for (auto &[id, item] : *items.getAsObject()) {
           auto *component = c.catalog.getObject(id);
+          // A derived handle can disable a plugin after configuring one of
+          // its switches. Retain the setting for a subsequent re-enable.
+          if (!component && llvm::StringRef(id).starts_with("plugin/") &&
+              ((kind == "optimizations" && item.getAsBoolean()) ||
+               (kind == "decisions" && item.getAsObject()))) {
+            auto disabled = config.getArray("disabled_plugins");
+            auto plugin = llvm::StringRef(id).drop_front(7).split("::").first;
+            if (disabled &&
+                llvm::is_contained(*disabled, llvm::json::Value(plugin)))
+              continue;
+          }
           if (!component ||
               field(*component, "kind") !=
                   (kind == "decisions" ? "family" : "contribution") ||
@@ -594,10 +620,21 @@ llvm::Expected<Compiler> Assembly::link(const Object &manifest,
     if (!overrides->getAsObject())
       return createStringError("expected exit configuration map");
     for (auto &[name, settings] : *overrides->getAsObject()) {
-      if (!manifest.getObject("exits")->get(name))
+      if (!manifest.getObject("exits")->get(name)) {
+        // A plugin may provide the entire exit. Its settings become active
+        // again when a derived handle enables it.
+        if (llvm::any_of(plugins, [&](const auto &p) {
+              return !units.count("plugin/" + p.first) &&
+                     !p.second.descriptor.attachAt.empty() &&
+                     p.second.descriptor.owner == "exits/" + name.str();
+            }))
+          continue;
         return createStringError("unknown exit " + name.str());
-      if (auto err = checkConfiguration(
-              Object{{"exits", Object{{name, settings}}}}, manifest, c))
+      }
+      Object exitConfig{{"exits", Object{{name, settings}}}};
+      if (auto *disabled = config.get("disabled_plugins"))
+        exitConfig["disabled_plugins"] = *disabled;
+      if (auto err = checkConfiguration(exitConfig, manifest, c))
         invalidExits.emplace(name.str(), llvm::toString(std::move(err)));
     }
   }
@@ -772,10 +809,15 @@ llvm::Expected<Compiler> Assembly::link(const Object &manifest,
         auto owner = runtime->getString(name);
         auto *files = manifest.getObject("kernel_sources");
         auto text = files ? files->getString(contract.resource) : std::nullopt;
-        if (!owner ||
-            !llvm::StringRef(contract.resource)
-                 .starts_with((*owner + "/kernels/").str()) ||
-            !text)
+        auto unit = field(*c.catalog.getObject(key), "unit");
+        llvm::StringRef plugin(unit);
+        bool supplied = plugin.consume_front("plugin/") &&
+                        plugins.at(plugin.str())
+                            .descriptor.kernelSources.count(contract.resource);
+        if (!text ||
+            (!supplied &&
+             (!owner || !llvm::StringRef(contract.resource)
+                             .starts_with((*owner + "/kernels/").str()))))
           return createStringError(key + ": missing runtime kernel source " +
                                    contract.resource);
         printer.runtimeSources.emplace(key, text->str());
@@ -865,7 +907,25 @@ llvm::Expected<Compiler> Assembly::link(const Object &manifest,
         };
         Stage stage;
         stage.name = at;
-        stage.verifyOutput = [spec, profile](mlir::ModuleOp m) {
+        stage.verifyOutput = [spec, profile, at](mlir::ModuleOp m) {
+          const auto &g = spec.gate;
+          if ((!g.allowedDialects.empty() || !g.illegalDialects.empty() ||
+               !g.illegalOps.empty()) &&
+              m.walk<mlir::WalkOrder::PreOrder>([&](mlir::Operation *op) {
+                 auto n = op->getName();
+                 auto dialect = n.getDialectNamespace().str();
+                 if (g.illegalOps.count(n.getStringRef().str()) ||
+                     g.illegalDialects.count(dialect) ||
+                     (!g.allowedDialects.empty() &&
+                      !mlir::isa<mlir::ModuleOp>(op) &&
+                      !g.allowedDialects.count(dialect))) {
+                   op->emitOpError("forbidden at boundary '")
+                       << at << "' by dialect gate";
+                   return mlir::WalkResult::interrupt();
+                 }
+                 return mlir::WalkResult::advance();
+               }).wasInterrupted())
+            return mlir::failure();
           return spec.verify(m, *profile);
         };
         if (node != previousOwner) {
@@ -1072,5 +1132,5 @@ llvm::Expected<Compiler> Assembly::link(const Object &manifest,
   description["components"] = std::move(c.catalog);
   description["selected"] = std::move(selected);
   return Compiler::create(std::move(front), std::move(exits),
-                          std::move(description));
+                          std::move(description), loadedPluginHandles);
 }

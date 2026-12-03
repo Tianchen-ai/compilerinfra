@@ -35,14 +35,20 @@ const char *ci_compile_runtime(const ci_compiler *, const char *exit_name,
 const char *ci_compile_measured(const ci_compiler *, const char *exit_name,
                                 const void *input, size_t size, ci_buffer *artifact,
                                 ci_buffer *report);
-void ci_close(ci_compiler *);
+// Resume at a verified boundary and package the final artifact and its trace.
+const char *ci_compile_replay(const ci_compiler *, const char *exit_name,
+                              const char *after, const void *input, size_t size,
+                              const char *root_sha256, ci_buffer *output,
+                              ci_buffer *report);
 // Returns a compilation ID, input identity and executed transformation events.
-// For checkpoints from another compiler supply the original root SHA-256.
+// An external checkpoint may supply its original root SHA-256. With no known
+// unique origin, the checkpoint itself is the root.
 const char *ci_compile_trace(const ci_compiler *, const char *exit_name,
                              const void *input, size_t size, const char *after,
                              const char *through, int assembly_text,
                              const char *root_sha256, ci_buffer *output,
                              ci_buffer *report);
+void ci_close(ci_compiler *);
 void ci_free(const void *);
 #if defined(__GNUC__)
 #pragma GCC visibility pop

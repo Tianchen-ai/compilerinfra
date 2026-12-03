@@ -42,6 +42,10 @@ class Library:
         signatures["ci_compile_plain"] = signatures["ci_compile"]
         signatures["ci_compile_measured"] = (ptr, [ptr, string, ptr, C.c_size_t, buf, buf])
         signatures["ci_compile_runtime"] = signatures["ci_compile_measured"]
+        if getattr(self.api, "ci_compile_replay", None) is not None:
+            signatures["ci_compile_replay"] = (
+                ptr, [ptr, string, string, ptr, C.c_size_t, string, buf, buf]
+            )
         signatures["ci_compile_trace"] = (
             ptr,
             [ptr, string, ptr, C.c_size_t, string, string, C.c_int, string, buf, buf],
@@ -151,7 +155,7 @@ class Compiler:
             after and after.encode(),
             through and through.encode(),
             text,
-            root_sha256 and root_sha256.encode(),
+            root_sha256.encode() if root_sha256 is not None else None,
             C.byref(out),
             C.byref(events),
         )
@@ -187,6 +191,54 @@ class Compiler:
         self.last_compilation_id = report["compilation_id"]
         self.observations[self.last_compilation_id] = report
         return self.library.take(out), report
+
+    def compile_replay(self, source: bytes, *, exit: str, after: str,
+                       root_sha256: str | None = None) -> tuple[bytes, dict]:
+        """Resume a textual or bytecode checkpoint and package the emitted artifact."""
+        if not after:
+            raise ValueError("replay requires an input boundary")
+        replay = getattr(self.library.api, "ci_compile_replay", None)
+        if replay is None:
+            from hashlib import sha256
+            from .measured import package_emitted
+            def resume(handle, root):
+                return handle.compile(source, exit=exit, after=after, explain=True, root_sha256=root)
+
+            try:
+                data, report = resume(self, root_sha256)
+            except CompilationError as exc:
+                reason = exc.report["error"]
+                if reason == "supply root_sha256 for external or ambiguous checkpoint":
+                    root = sha256(source).hexdigest()
+                elif (reason == "invalid root SHA-256 for checkpoint" and root_sha256
+                      and len(root_sha256) == 64 and all(c in "0123456789abcdefABCDEF" for c in root_sha256)):
+                    root = root_sha256
+                else:
+                    raise
+                # Older runtimes reject an explicit root outside their local
+                # checkpoint history. A fresh handle has the same configuration.
+                with self.derive({}) as fresh:
+                    data, report = resume(fresh, root)
+            report["replayed_from"] = after
+            package = package_emitted(report, data)
+            report["package_sha256"] = sha256(package).hexdigest()
+        else:
+            out, events = Buffer(), Buffer()
+            error = replay(self.handle, exit.encode(), after.encode(), source, len(source),
+                           root_sha256.encode() if root_sha256 is not None else None,
+                           C.byref(out), C.byref(events))
+            if not events.data:
+                self.library.check(error)
+            report = json.loads(self.library.take(events))
+            if error:
+                self.library.api.ci_free(error)
+                self.last_compilation_id = report["compilation_id"]
+                self.observations[self.last_compilation_id] = report
+                raise CompilationError(report)
+            package = self.library.take(out)
+        self.last_compilation_id = report["compilation_id"]
+        self.observations[self.last_compilation_id] = report
+        return package, report
 
     def explain(self, compilation_id):
         return self.observations[compilation_id]

@@ -82,6 +82,12 @@ def configure(model, out):
         )
     lines.append("set(ci_targets " + " ".join(map(ident, units)) + ")")
     save(out / "units.cmake", "\n".join(lines) + "\n")
+    plugins = [
+        f"add_subdirectory({quote(str(f.parent))} plugins/{ident(alias + '/' + f.parent.name)})"
+        for alias, package in model["packages"].items()
+        for f in sorted(Path(package).glob("plugins/*/CMakeLists.txt"))
+    ]
+    save(out / "plugins.cmake", "\n".join(plugins) + "\n")
 
 
 def generated(model, out):
@@ -161,6 +167,7 @@ def audit(model):
         "include",
         "agent",
         "tools",
+        "plugins",
         "doc",
         "examples",
         "test",

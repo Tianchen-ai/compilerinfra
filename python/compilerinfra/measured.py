@@ -10,7 +10,8 @@ def package_emitted(report, payload):
         "compilation_id": report["compilation_id"],
         "exit": report["exit"],
     }
-    for key in ("artifact_sha256", "root_sha256", "numerical_permissions", "fingerprint"):
+    for key in ("artifact_sha256", "root_sha256", "numerical_permissions", "fingerprint",
+                "replayed_from", "configuration"):
         if key in report:
             header[key] = report[key]
     data = json.dumps(header).encode()

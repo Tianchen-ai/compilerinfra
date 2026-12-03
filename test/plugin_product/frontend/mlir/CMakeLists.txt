@@ -1,0 +1,1 @@
+compilerinfra_unit(SOURCES Input.cpp LINK_LIBRARIES MLIRFuncDialect)

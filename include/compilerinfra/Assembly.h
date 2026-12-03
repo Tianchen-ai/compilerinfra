@@ -2,6 +2,7 @@
 #define COMPILERINFRA_ASSEMBLY_H
 
 #include "compilerinfra/Compiler.h"
+#include "compilerinfra/Plugin.h"
 #include "compilerinfra/Terminal.h"
 #include "mlir/Support/TypeID.h"
 #include "llvm/ADT/DenseMap.h"
@@ -84,10 +85,14 @@ using ModelCheck =
 using ModelPasses =
     std::function<llvm::Error(mlir::OpPassManager &, const TargetProfile &)>;
 
+struct DialectGate {
+  std::set<std::string> allowedDialects, illegalDialects, illegalOps;
+};
 struct Boundary {
   std::string name; // local to the registering node or exit
   ModelPasses lower;
   ModelCheck verify;
+  DialectGate gate = {};
 };
 struct Contribution {
   std::string name, at;
@@ -152,12 +157,24 @@ class InstalledProduct;
 class Assembly {
 public:
   void bind(llvm::StringRef unit, void (*registerUnit)(Unit &));
+  llvm::Error loadPlugin(llvm::StringRef path);
+  llvm::Error configurePlugins(llvm::json::Object &manifest,
+                               const llvm::json::Object &config);
 
 private:
   friend class InstalledProduct;
   llvm::Expected<Compiler> link(const llvm::json::Object &manifest,
                                 const llvm::json::Object &configuration) const;
 
+  // Declared first so plugin callbacks and metadata are destroyed before
+  // dlclose.
+  std::vector<std::shared_ptr<void>> loadedPluginHandles;
+  struct Plugin {
+    PluginDescriptor descriptor;
+    PluginBind bind;
+    std::string path;
+  };
+  std::map<std::string, Plugin> plugins;
   std::map<std::string, Unit> units;
 };
 } // namespace compilerinfra

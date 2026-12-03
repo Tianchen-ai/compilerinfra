@@ -6,6 +6,7 @@
 
 # Out-of-source builds
 /build/
+/build-static/
 /compile_commands.json
 
 __pycache__/

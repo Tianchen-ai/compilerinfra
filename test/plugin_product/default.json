@@ -1,0 +1,3 @@
+{"nodes":{"math":{"decisions":{"levels/algorithm/math::form":{
+  "strategies":["levels/algorithm/math::identity"],"realizer":"levels/algorithm/math::consume"
+}}}}}

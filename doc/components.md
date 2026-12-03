@@ -1,5 +1,37 @@
 # 登记和运行编译单元
 
+## 独立编译原生插件
+
+产品和扩展包中的 `plugins/<name>/CMakeLists.txt` 可以调用以下 helper。同一目录也可作为独立 CMake 工程，使用已安装的 SDK 和产品。
+
+```cmake
+cmake_minimum_required(VERSION 3.20)
+project(cpu_inner_simd LANGUAGES C CXX)
+if(NOT COMMAND compilerinfra_plugin)
+  find_package(CompilerInfra 0.6.0 EXACT REQUIRED CONFIG)
+endif()
+compilerinfra_plugin(NAME cpu-inner-simd OWNER levels/execution/cpu SOURCES SIMD.cpp)
+```
+
+在 `SIMD.cpp` 中包含 `compilerinfra/Assembly.h`，实现返回 `PluginDescriptor` 的描述函数与 `void bind(Unit &)`。描述对象的 `name`、`owner` 可分别取 CMake 提供的 `CI_PLUGIN_NAME`、`CI_PLUGIN_OWNER`。在命名空间外用 `COMPILERINFRA_PLUGIN(CI_UNIT_NAMESPACE::describe, CI_UNIT_NAMESPACE::bind)` 导出入口。注册到该单元的组件可用 `plugin/cpu-inner-simd::<local-name>` 查询与切换。可运行示例见 [sample 插件](../test/plugin_product/plugins/sample/Sample.cpp)。
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_PREFIX_PATH="$SDK_PREFIX" \
+  -DPRODUCT_PREFIX="$PRODUCT_PREFIX" -DPRODUCT_NAME=intentdsl \
+  -DCMAKE_INSTALL_PREFIX="$PRODUCT_PREFIX"
+cmake --build build --target install
+```
+
+插件链接宿主的产品共享库，应使用构建该产品时的 LLVM、C++ 标准库 ABI 和 SDK 头文件。打开产品时会自动发现 `lib/intentdsl.plugins/` 中的共享库。开发时也可用 `Compiler(lib, {"plugins": [path]})` 或 `compiler.derive({"plugins": [path]})` 显式加载。派生句柄继承父句柄的插件，`disabled_plugins` 替换禁用名单，传空数组可重新启用。已启用插件的名称与拥有单元可从 `describe()["plugins"]` 读取。引入新出口时，用描述对象的 `attachAt` 指定父节点边界，并在绑定函数中登记该出口的边界与 emitter。
+
+## 检查边界与回放
+
+`Boundary.gate` 可设置允许的方言、禁止的方言及禁止的完整 op 名称。边界先检查 gate，再调用产品 verifier。非空 gate 可在对应的 `describe()["components"][boundary]["dialect_gate"]` 查看。
+
+编辑 `compile(..., through=..., text=True)` 输出的 MLIR 后，调用 `package, report = compiler.compile_replay(source, exit="mojo", after="cpu@formed")`。返回的 `CIMEAS1` 含完整发射产物，`compilerinfra.measured.unpack(package)` 可读取 header 与 payload。外部输入默认以输入内容的 SHA-256 标记来源，也可显式传入原始作者程序的 `root_sha256`。
+
+开发宿主的 `ir-replay` 动作接受 `input`、`exit` 和 `after`。同时传入 `workload` 和 `output_dir` 时，产品的 Bench 适配器会收到本次回放生成的测量包。`verify-plugin` 接受插件名或 contribution ID、输入和出口，比较启停两次的边界 IR 与最终产物摘要。传入 `baseline` 可另外要求禁用时的 IR 与该句柄逐字节一致。
+
 节点、出口或前端的登记文件包含 `compilerinfra/Assembly.h`，在 `CI_UNIT_NAMESPACE` 中实现 `void bind(compilerinfra::Unit &unit)`。框架生成对这些函数的强引用。使用 `COMPILERINFRA_SOURCE` 记录登记位置。查看已安装 driver 的 `--layout` 或宿主的 `layout`，可以定位实际登记点、边界次序和生效配置。
 
 节点和出口分别为每个边界登记构造 MLIR pipeline 的函数和 verifier。在边界之前执行 Contribution，使用类型、访问或目标能力决定何时改写。after 引用同一边界上的已登记贡献，afterIfPresent 允许指定缺席的贡献。启用的变换按依赖顺序执行。
