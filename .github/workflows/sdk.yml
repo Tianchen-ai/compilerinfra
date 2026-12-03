@@ -1,0 +1,78 @@
+name: SDK build and tests
+on:
+  push:
+    branches: [main, staging]
+  workflow_dispatch:
+  schedule:
+    - cron: '43 3 * * *'
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  candidate:
+    if: ${{ !github.event.deleted }}
+    runs-on: [self-hosted, linux, x86]
+    outputs:
+      run: ${{ steps.staging.outputs.result }}
+    steps:
+      - id: staging
+        uses: actions/github-script@v7
+        with:
+          script: |
+            if (context.eventName !== 'push' || context.ref !== 'refs/heads/main') return true;
+            const repo = context.repo;
+            const runs = await github.paginate(github.rest.actions.listWorkflowRuns, {
+              ...repo, workflow_id: 'sdk.yml', branch: 'staging', event: 'push',
+              head_sha: context.sha, status: 'success', per_page: 100
+            });
+            for (const run of runs) {
+              const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun,
+                {...repo, run_id: run.id, per_page: 100});
+              if (['static', 'shared'].every(mode => jobs.some(job =>
+                job.name === mode + ' / ' + context.sha && job.conclusion === 'success'))) {
+                core.notice('Reusing staging SDK tests from run ' + run.id);
+                return false;
+              }
+            }
+            return true;
+
+  sdk:
+    needs: candidate
+    if: needs.candidate.outputs.run == 'true'
+    runs-on: [self-hosted, linux, x86]
+    name: ${{ matrix.mode }} / ${{ github.sha }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: static
+            dylib: 'OFF'
+          - mode: shared
+            dylib: 'ON'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and test against the runner toolchain
+        shell: bash
+        env:
+          MLIR_DYLIB: ${{ matrix.dylib }}
+        run: |
+          set -euo pipefail
+          build_dir=$(mktemp -d "$RUNNER_TEMP/sdk.XXXXXXXX")
+          trap 'cmake -E rm -rf "$build_dir"' EXIT
+          python=${CI_X86_PYTHON:-python3}
+          flags=()
+          if command -v ccache >/dev/null; then flags+=(-DCMAKE_CXX_COMPILER_LAUNCHER=ccache); fi
+          if command -v llvm-config-20 >/dev/null; then
+            llvm_dir=$(llvm-config-20 --cmakedir)
+            flags+=("-DLLVM_DIR=${LLVM_DIR:-$llvm_dir}" "-DMLIR_DIR=${MLIR_DIR:-$(dirname "$llvm_dir")/mlir}")
+          fi
+          cmake -S . -B "$build_dir" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCOMPILERINFRA_BUILD_TESTS=ON -DCOMPILERINFRA_LINK_MLIR_DYLIB="$MLIR_DYLIB" \
+            "-DPython3_EXECUTABLE=$(command -v "$python")" "${flags[@]}"
+          cmake --build "$build_dir" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-4}"
+          ctest --test-dir "$build_dir" --output-on-failure
+          PYTHONPATH="$PWD/python:$PWD/agent:$PWD/bench" "$python" -m pytest -q test
