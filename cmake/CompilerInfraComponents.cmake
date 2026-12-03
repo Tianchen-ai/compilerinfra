@@ -209,7 +209,7 @@ function(compilerinfra_product)
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_options(${product} PRIVATE "-Wl,-Bsymbolic")
     # CMake 3.20 has no LINK_LIBRARY:WHOLE_ARCHIVE generator expression.
-    target_link_libraries(${product} PRIVATE "-Wl,--whole-archive" "$<TARGET_FILE:CompilerInfra::Core>" "-Wl,--no-whole-archive" CompilerInfra::LLVMIR)
+    target_link_libraries(${product} PRIVATE "-Wl,--whole-archive" "$<TARGET_FILE:CompilerInfra::Core>" "-Wl,--no-whole-archive")
   endif()
   target_link_libraries(${product} PRIVATE CompilerInfra::Core ${CMAKE_DL_LIBS})
   foreach(target IN LISTS ci_targets)
