@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Remove cross-process device locks from the timing layer; contention is reported from occupancy and dispersion signals, as in `torch.utils.benchmark`.
+
 ## 0.6.0
 
 ### Architecture & Component Tree

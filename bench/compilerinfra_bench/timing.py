@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from contextlib import ExitStack, contextmanager
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 import fcntl
 import json
@@ -25,10 +25,6 @@ IQR_GROSS_REL_THRESHOLD = 0.25
 IQR_MIN_QUANTIZATION_MS = 0.020
 ROUND_DRIFT_REL_THRESHOLD = 0.25
 ROUND_DRIFT_MIN_MS = 0.050
-
-
-class DeviceBusyError(RuntimeError):
-    """Raised when a non-blocking flock indicates another process owns the target device."""
 
 
 @dataclass(frozen=True)
@@ -232,27 +228,14 @@ def synchronize_call(call: Any) -> None:
 
 
 @contextmanager
-def device_window(
-    device: str,
-    *,
-    lock_dir: Path | str | None = None,
-    busy_error: type[Exception] = DeviceBusyError,
-    wait: bool = True,
-):
-    from .devices import acquire_device_lock, find_device_adapter
+def device_window(device: str):
+    from .devices import find_device_adapter
 
     adapter = find_device_adapter(device)
-    with ExitStack() as stack:
-        stack.enter_context(
-            acquire_device_lock(
-                device,
-                lock_dir=lock_dir,
-                busy_error=busy_error,
-                wait=wait,
-            )
-        )
-        if adapter is not None:
-            stack.enter_context(adapter.enter_window(device))
+    if adapter is None:
+        yield
+        return
+    with adapter.enter_window(device):
         yield
 
 
@@ -365,9 +348,6 @@ def execute_timed_stages(
     call: Any,
     settings: Any,
     *,
-    lock_dir: Path | str | None = None,
-    busy_error: type[Exception] = DeviceBusyError,
-    wait: bool = True,
     on_stage: Callable[[str], None] | None = None,
 ):
     """Separate native_compile, cold first_call, and steady-state measurement inside the device window."""
@@ -381,12 +361,7 @@ def execute_timed_stages(
     elif "native_compile_seconds" in call.metadata:
         stages_seconds["native_compile"] = call.metadata["native_compile_seconds"]
 
-    with device_window(
-        call.device,
-        lock_dir=lock_dir,
-        busy_error=busy_error,
-        wait=wait,
-    ):
+    with device_window(call.device):
         if settings.enabled:
             from .devices import find_device_adapter
 

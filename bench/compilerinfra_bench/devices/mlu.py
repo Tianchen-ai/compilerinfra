@@ -188,16 +188,6 @@ class MluDeviceAdapter(DeviceAdapter):
     exclusive_methods = ()
     default_operator_method = None
 
-    def lock_identity(self, device: str) -> str:
-        local = device.rsplit("/", 1)[-1]
-        local_idx = int(local.split(":", 1)[1]) if ":" in local and local.split(":", 1)[1].isdigit() else 0
-        vis = os.environ.get("MLU_VISIBLE_DEVICES", "").strip()
-        if vis:
-            tokens = [tok.strip() for tok in vis.split(",") if tok.strip()]
-            if local_idx < len(tokens) and tokens[local_idx].isdigit():
-                return f"mlu-{int(tokens[local_idx])}"
-        return f"mlu-{local_idx}"
-
     @contextmanager
     def enter_window(self, device: str):
         with warnings.catch_warnings():

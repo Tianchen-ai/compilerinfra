@@ -7,7 +7,6 @@ from dataclasses import replace
 import gc
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import time
@@ -198,21 +197,6 @@ class CudaDeviceAdapter(DeviceAdapter):
     kind = "cuda"
     exclusive_methods = ("cuda_graph", "cuda_event")
     default_operator_method = "cuda_graph"
-
-    def lock_identity(self, device: str) -> str:
-        local = device.rsplit("/", 1)[-1]
-        local_idx = int(local.split(":", 1)[1]) if ":" in local and local.split(":", 1)[1].isdigit() else 0
-        vis = os.environ.get("CUDA_VISIBLE_DEVICES", "").strip()
-        if vis:
-            tokens = [tok.strip() for tok in vis.split(",") if tok.strip()]
-            if local_idx < len(tokens):
-                tok = tokens[local_idx]
-                if tok.isdigit():
-                    return f"cuda-{int(tok)}"
-                clean = re.sub(r"[^a-zA-Z0-9_.-]+", "-", tok).strip("-")
-                if clean:
-                    return f"cuda-{clean}"
-        return f"cuda-{local_idx}"
 
     def begin_occupancy_probe(self, device: str) -> dict[str, Any] | None:
         return _probe_cuda_peers(device)

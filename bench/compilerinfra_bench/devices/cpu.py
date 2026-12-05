@@ -428,9 +428,6 @@ class CpuDeviceAdapter(DeviceAdapter):
             if block_ms > 0:
                 time.sleep(min(block_ms, 500) / 1000.0 + 0.02)
 
-    def lock_identity(self, device: str) -> str:
-        return "cpu"
-
     def begin_occupancy_probe(self, device: str) -> dict[str, Any] | None:
         if not hasattr(os, "sched_getaffinity"):
             return None
