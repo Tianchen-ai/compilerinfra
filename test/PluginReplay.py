@@ -1,6 +1,8 @@
 """Exercise installation discovery and the measured reader in a clean process."""
 import hashlib
 import ctypes
+import errno
+import os
 from pathlib import Path
 import shutil
 import sys
@@ -51,6 +53,17 @@ def run(product, plugin, prefix):
         assert b"sample_add" not in compiler.compile(ir, exit="text")
     if sys.platform.startswith("linux"):
         assert str(installed / plugin.name) not in Path("/proc/self/maps").read_text()
+    installed.rename(prefix / "saved_plugins")
+    with Compiler(library) as compiler:
+        assert not compiler.describe()["plugins"]
+    installed.touch()
+    try:
+        Compiler(library)
+    except ValueError as error:
+        assert str(installed) in str(error)
+        assert os.strerror(errno.ENOTDIR) in str(error)
+    else:
+        raise AssertionError("a file at the plugin scan path must be reported")
 
 
 if __name__ == "__main__":

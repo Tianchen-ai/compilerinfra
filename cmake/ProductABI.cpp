@@ -188,7 +188,8 @@ static llvm::Error discover(Assembly &assembly, llvm::StringRef product) {
       files.push_back(it->path());
   }
   if (ec)
-    return llvm::createStringError(ec, "scanning %s", dir.string().c_str());
+    return llvm::createStringError(ec, "scanning %s: %s", dir.string().c_str(),
+                                   ec.message().c_str());
   llvm::sort(files);
   for (auto &file : files)
     if (auto err = assembly.loadPlugin(file.string()))
