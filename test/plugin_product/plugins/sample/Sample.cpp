@@ -2,24 +2,26 @@
 #include "compilerinfra/Plugin.h"
 #include "compilerinfra/Runtime.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
-#include "mlir/Pass/Pass.h"
-#include "mlir/Pass/PassManager.h"
+#include "mlir/Transforms/DialectConversion.h"
 
 namespace CI_UNIT_NAMESPACE {
 using namespace compilerinfra;
 using namespace mlir;
 namespace {
-struct DoubleConstants : PassWrapper<DoubleConstants, OperationPass<ModuleOp>> {
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(DoubleConstants)
-  void runOnOperation() override {
-    getOperation().walk([](arith::ConstantOp c) {
-      if (!c.getType().isInteger(32))
-        return;
-      OpBuilder b(c);
-      b.setInsertionPointAfter(c);
-      auto sum = b.create<arith::AddIOp>(c.getLoc(), c, c);
-      sum->setAttr("ci.implementation", b.getStringAttr("plugin/sample::add"));
+constexpr llvm::StringLiteral expanded = "sample.expanded";
+
+struct DoubleConstant : OpConversionPattern<arith::ConstantOp> {
+  using OpConversionPattern::OpConversionPattern;
+  LogicalResult matchAndRewrite(arith::ConstantOp c, OpAdaptor,
+                                ConversionPatternRewriter &rewriter) const override {
+    rewriter.modifyOpInPlace(c, [&] {
+      c->setAttr(expanded, rewriter.getUnitAttr());
     });
+    rewriter.setInsertionPointAfter(c);
+    auto sum = rewriter.create<arith::AddIOp>(c.getLoc(), c, c);
+    sum->setAttr("ci.implementation",
+                 rewriter.getStringAttr("plugin/sample::add"));
+    return success();
   }
 };
 } // namespace
@@ -33,15 +35,19 @@ PluginDescriptor describe() {
   return d;
 }
 void bind(Unit &u) {
-  u.contributions.push_back({{"double",
-                              "text@ready",
-                              [](OpPassManager &pm, const TargetProfile &) {
-                                pm.addPass(std::make_unique<DoubleConstants>());
-                                return llvm::Error::success();
-                              },
-                              {},
-                              {}},
-                             COMPILERINFRA_SOURCE});
+  PatternContribution doubling{
+      "double", "text@ready", PatternKind::Conversion,
+      {arith::ConstantOp::getOperationName().str()},
+      [](RewritePatternSet &patterns, TypeConverter *converter,
+         const TargetProfile &) {
+        patterns.add<DoubleConstant>(*converter, patterns.getContext());
+      }};
+  doubling.dynamicOps[arith::ConstantOp::getOperationName().str()] =
+      [](Operation *op, const TargetProfile &) {
+        return !cast<arith::ConstantOp>(op).getType().isInteger(32) ||
+               op->hasAttr(expanded);
+      };
+  u.patterns.push_back({std::move(doubling), COMPILERINFRA_SOURCE});
   u.costModels.push_back(
       {{"add-cost", "levels/algorithm/math::form", "sample-v1",
         [](Operation *, const StructuralCandidate &,

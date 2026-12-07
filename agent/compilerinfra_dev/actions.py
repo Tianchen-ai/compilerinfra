@@ -26,10 +26,13 @@ class Catalog:
             unit: str | None = None,
             kind: str | None = None,
             exit: str | None = None,
+            boundary: str | None = None,
+            operation: str | None = None,
         ):
-            """List registered components with source locations, filtered by unit, kind, or exit."""
+            """List registered components by unit, kind, exit, boundary, or root op."""
             return inspection.query_components(
-                scope, compiler=compiler, unit=unit, kind=kind, exit_filter=exit
+                scope, compiler=compiler, unit=unit, kind=kind, exit_filter=exit,
+                boundary=boundary, operation=operation,
             )
 
         def inspect_compiler(

@@ -26,6 +26,7 @@ using Import = std::function<llvm::Expected<mlir::OwningOpRef<mlir::ModuleOp>>(
     llvm::MemoryBufferRef, mlir::MLIRContext &)>;
 using BuildPasses = std::function<llvm::Error(mlir::OpPassManager &)>;
 using BoundaryCheck = std::function<mlir::LogicalResult(mlir::ModuleOp)>;
+using PatternObserver = std::function<void(llvm::json::Object)>;
 
 struct Frontend {
   RegisterDialects registerDialects;
@@ -51,7 +52,10 @@ public:
 private:
   friend class Assembly;
   friend class Compiler;
+  friend class Session;
   static PassGroup forDecision(detail::DecisionProgram program);
+  std::function<void(mlir::OpPassManager &, const PatternObserver &)>
+      buildPatterns;
   std::shared_ptr<const detail::DecisionProgram> program;
   PassGroup(bool requiredGroup, std::string slot, BuildPasses build,
             bool enabled);
@@ -100,6 +104,7 @@ struct SessionOptions {
   std::function<void(llvm::json::Object)> publishNumericalPermissions;
   std::function<void(llvm::StringRef, llvm::StringRef, bool, bool)>
       observeContribution;
+  PatternObserver observePattern;
 };
 
 class Session;

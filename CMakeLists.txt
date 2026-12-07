@@ -38,7 +38,7 @@ if(NOT COMPILERINFRA_LINK_MLIR_DYLIB AND TARGET LLVMSupport)
     endif()
   endforeach()
 endif()
-add_library(CompilerInfraCore STATIC lib/Assembly.cpp lib/Plugin.cpp lib/Contract.cpp lib/Cost.cpp lib/Compiler.cpp lib/Decision.cpp lib/Proofs.cpp lib/Session.cpp lib/Terminal.cpp)
+add_library(CompilerInfraCore STATIC lib/Assembly.cpp lib/BoundaryPatterns.cpp lib/Plugin.cpp lib/Contract.cpp lib/Cost.cpp lib/Compiler.cpp lib/Decision.cpp lib/Proofs.cpp lib/Session.cpp lib/Terminal.cpp)
 add_library(CompilerInfra::Core ALIAS CompilerInfraCore)
 set_target_properties(CompilerInfraCore PROPERTIES EXPORT_NAME Core POSITION_INDEPENDENT_CODE ON)
 target_compile_features(CompilerInfraCore PUBLIC cxx_std_17)
@@ -55,7 +55,7 @@ if(COMPILERINFRA_LINK_MLIR_DYLIB)
   target_link_libraries(CompilerInfraCore PUBLIC MLIR LLVM)
 else()
   target_link_libraries(CompilerInfraCore PUBLIC
-    MLIRParser MLIRBytecodeWriter MLIRPass MLIRAnalysis MLIRArithDialect
+    MLIRParser MLIRBytecodeWriter MLIRPass MLIRAnalysis MLIRArithDialect MLIRTransforms
     MLIRMemRefDialect MLIRInferIntRangeInterface MLIRLoopLikeInterface
     MLIRSideEffectInterfaces MLIRViewLikeInterface MLIRIR LLVMSupport)
 endif()

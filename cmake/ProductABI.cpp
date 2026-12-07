@@ -402,6 +402,8 @@ static const char *compile(const ci_compiler *c, const char *exit,
   }
   SessionOptions opts;
   if (events)
+    opts.observePattern = [&](Object event) { log.push_back(std::move(event)); };
+  if (events)
     opts.observeContribution = [&](llvm::StringRef component,
                                    llvm::StringRef at, bool ran, bool changed) {
       log.push_back(Object{{"action", "contribution"},

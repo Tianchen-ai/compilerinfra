@@ -31,7 +31,7 @@ struct PluginContext {
 // The discovery symbol is versioned. The binding uses the product's C++ SDK
 // and must be built with the same LLVM and C++ ABI as the host.
 #define COMPILERINFRA_PLUGIN(DescribeFn, BindFn)                               \
-  extern "C" CI_PLUGIN_EXPORT const char *ci_plugin_register_v1(               \
+  extern "C" CI_PLUGIN_EXPORT const char *ci_plugin_register_v2(               \
       ::compilerinfra::PluginContext &context) {                               \
     auto descriptor = DescribeFn();                                            \
     context.add(context.userData, &descriptor, BindFn);                        \

@@ -399,6 +399,10 @@ Session::create(std::shared_ptr<const Compiler::Definition> definition,
         state->context, ModuleOp::getOperationName());
     passes->enableVerifier();
     for (const PassGroup &group : stage.groups) {
+      if (group.buildPatterns) {
+        group.buildPatterns(*passes, options.observePattern);
+        continue;
+      }
       auto observe = group.isRequired()
                          ? decltype(options.observeContribution){}
                          : options.observeContribution;

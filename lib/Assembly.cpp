@@ -1,3 +1,4 @@
+#include "BoundaryPatterns.h"
 #include "DecisionProgram.h"
 #include "mlir/IR/Verifier.h"
 #include "llvm/Support/Path.h"
@@ -89,6 +90,7 @@ struct Components {
   std::map<std::string, const Located<Boundary> *> boundaries;
   std::map<std::string, const Located<ExitImplementation> *> exits;
   std::map<std::string, Located<Contribution>> contributions;
+  std::map<std::string, PatternContribution> patterns;
   std::map<std::string, Located<FamilyBinding>> families;
   std::map<std::string, Located<Strategy>> strategies;
   std::map<std::string, Located<Realizer>> realizers;
@@ -142,7 +144,10 @@ llvm::Error collect(const Object &manifest, const Unit &u, Components &c) {
   }
   for (auto &b : u.boundaries) {
     auto at = node + "@" + b.value.name;
-    if (!local(at) || !b.value.lower || !b.value.verify)
+    if (!local(at) || !b.value.verify ||
+        llvm::any_of(b.value.gate.dynamicOps, [](const auto &entry) {
+          return entry.first.empty() || !entry.second;
+        }))
       return createStringError(u.id + ": invalid boundary implementation " +
                                at);
     if (auto e = c.record(at, u.id, at, "boundary", b.source))
@@ -155,6 +160,11 @@ llvm::Error collect(const Object &manifest, const Unit &u, Components &c) {
     list("allowed_dialects", b.value.gate.allowedDialects);
     list("illegal_dialects", b.value.gate.illegalDialects);
     list("illegal_ops", b.value.gate.illegalOps);
+    Array dynamicOps;
+    for (const auto &[op, _] : b.value.gate.dynamicOps)
+      dynamicOps.emplace_back(op);
+    if (!dynamicOps.empty())
+      gate["dynamic_ops"] = std::move(dynamicOps);
     if (!gate.empty())
       (*c.catalog.getObject(at))["dialect_gate"] = std::move(gate);
     c.boundaries[at] = &b;
@@ -232,6 +242,27 @@ llvm::Error collect(const Object &manifest, const Unit &u, Components &c) {
     if (auto e = c.record(id, u.id, v.at, "contribution", s))
       return e;
     c.contributions.emplace(id, Located<Contribution>{v, s});
+  }
+  for (const auto &[set, source] : u.patterns) {
+    auto id = u.qualify(set.name);
+    bool conversion = set.kind == PatternKind::Conversion;
+    if (!local(set.at) || set.name.empty() || set.operations.empty() ||
+        !set.populate || (!conversion && !set.dynamicOps.empty()) ||
+        llvm::any_of(set.dynamicOps, [](const auto &entry) {
+          return entry.first.empty() || !entry.second;
+        }))
+      return createStringError(id + ": invalid pattern set at " + set.at);
+    if (auto err = c.record(id, u.id, set.at, "pattern", source))
+      return err;
+    auto &item = *c.catalog.getObject(id);
+    item["pattern_kind"] = conversion ? "conversion" : "rewrite";
+    item["operations"] = Array(set.operations);
+    Array dynamicOps;
+    for (const auto &[op, _] : set.dynamicOps)
+      dynamicOps.emplace_back(op);
+    if (!dynamicOps.empty())
+      item["dynamic_ops"] = std::move(dynamicOps);
+    c.patterns.emplace(id, set);
   }
   for (auto &[v, s] : u.families) {
     auto id = u.qualify(v.family.name);
@@ -441,9 +472,10 @@ llvm::Error checkConfiguration(const Object &config, const Object &manifest,
                 llvm::is_contained(*disabled, llvm::json::Value(plugin)))
               continue;
           }
-          if (!component ||
-              field(*component, "kind") !=
-                  (kind == "decisions" ? "family" : "contribution") ||
+          auto componentKind = component ? field(*component, "kind") : "";
+          if ((kind == "decisions" ? componentKind != "family"
+                                   : componentKind != "contribution" &&
+                                         componentKind != "pattern") ||
               (kind == "optimizations" && !item.getAsBoolean()))
             return createStringError("invalid configuration for " + id.str());
           auto at = field(*component, "at");
@@ -907,27 +939,6 @@ llvm::Expected<Compiler> Assembly::link(const Object &manifest,
         };
         Stage stage;
         stage.name = at;
-        stage.verifyOutput = [spec, profile, at](mlir::ModuleOp m) {
-          const auto &g = spec.gate;
-          if ((!g.allowedDialects.empty() || !g.illegalDialects.empty() ||
-               !g.illegalOps.empty()) &&
-              m.walk<mlir::WalkOrder::PreOrder>([&](mlir::Operation *op) {
-                 auto n = op->getName();
-                 auto dialect = n.getDialectNamespace().str();
-                 if (g.illegalOps.count(n.getStringRef().str()) ||
-                     g.illegalDialects.count(dialect) ||
-                     (!g.allowedDialects.empty() &&
-                      !mlir::isa<mlir::ModuleOp>(op) &&
-                      !g.allowedDialects.count(dialect))) {
-                   op->emitOpError("forbidden at boundary '")
-                       << at << "' by dialect gate";
-                   return mlir::WalkResult::interrupt();
-                 }
-                 return mlir::WalkResult::advance();
-               }).wasInterrupted())
-            return mlir::failure();
-          return spec.verify(m, *profile);
-        };
         if (node != previousOwner) {
           previousOwner = node;
           for (auto &[id, program] : pending) {
@@ -936,7 +947,8 @@ llvm::Expected<Compiler> Assembly::link(const Object &manifest,
           }
           pending.clear();
         }
-        stage.groups.push_back(PassGroup::required(wrap(spec.lower)));
+        if (spec.lower)
+          stage.groups.push_back(PassGroup::required(wrap(spec.lower)));
         auto owner = field(*manifest.getObject("units")->getObject(
                                field(*c.catalog.getObject(at), "unit")),
                            "owner");
@@ -954,6 +966,30 @@ llvm::Expected<Compiler> Assembly::link(const Object &manifest,
             chosen.insert(id);
           stage.groups.push_back(
               PassGroup::optimization(id, wrap(v.build), enabled));
+        }
+        auto patterns = std::make_shared<detail::BoundaryPatterns>(
+            detail::BoundaryPatterns{at, spec.gate, {}, profile});
+        for (const auto &[id, set] : c.patterns)
+          if (set.at == at && available(id) &&
+              opts.getBoolean(id).value_or(set.enabled)) {
+            patterns->enabled.push_back(set);
+            chosen.insert(id);
+          }
+        stage.verifyOutput = [verify = spec.verify, patterns](mlir::ModuleOp m) {
+          if (mlir::failed(patterns->verify(m)))
+            return mlir::failure();
+          return verify(m, *patterns->profile);
+        };
+        if (!patterns->empty()) {
+          auto group = PassGroup::required([patterns](mlir::OpPassManager &pm) {
+            patterns->build(pm, {});
+            return llvm::Error::success();
+          });
+          group.buildPatterns = [patterns](mlir::OpPassManager &pm,
+                                          const PatternObserver &observe) {
+            patterns->build(pm, observe);
+          };
+          stage.groups.push_back(std::move(group));
         }
         for (auto &[id, v] : c.families) {
           if (v.value.decideAt != at)

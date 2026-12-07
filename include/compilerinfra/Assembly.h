@@ -9,6 +9,11 @@
 #include <set>
 #include <variant>
 
+namespace mlir {
+class RewritePatternSet;
+class TypeConverter;
+} // namespace mlir
+
 namespace compilerinfra {
 
 // Prefer checkout-relative paths in distributable SDKs.
@@ -85,8 +90,12 @@ using ModelCheck =
 using ModelPasses =
     std::function<llvm::Error(mlir::OpPassManager &, const TargetProfile &)>;
 
+using OpLegality =
+    std::function<bool(mlir::Operation *, const TargetProfile &)>;
+
 struct DialectGate {
   std::set<std::string> allowedDialects, illegalDialects, illegalOps;
+  std::map<std::string, OpLegality> dynamicOps;
 };
 struct Boundary {
   std::string name; // local to the registering node or exit
@@ -99,6 +108,21 @@ struct Contribution {
   ModelPasses build;
   std::vector<std::string> after, afterIfPresent;
   bool enabled = true;
+};
+enum class PatternKind { Conversion, Rewrite };
+struct PatternContribution {
+  std::string name, at;
+  PatternKind kind;
+  // Root op names for discovery. Use "*" for a match-any pattern.
+  std::vector<std::string> operations;
+  // Conversion sets share the boundary's (initially identity) converter.
+  // Local rewrite sets receive nullptr.
+  std::function<void(mlir::RewritePatternSet &, mlir::TypeConverter *,
+                     const TargetProfile &)>
+      populate;
+  bool enabled = true;
+  // Adds requirements to the target while this conversion set is enabled.
+  std::map<std::string, OpLegality> dynamicOps;
 };
 struct FamilyBinding {
   DecisionFamily family;
@@ -151,6 +175,7 @@ public:
   std::string qualify(llvm::StringRef local) const {
     return id + "::" + local.str();
   }
+  std::vector<Located<PatternContribution>> patterns;
 };
 
 class InstalledProduct;

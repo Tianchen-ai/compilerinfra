@@ -401,7 +401,7 @@ class Scope:
         description = candidate.description
         components = description["components"]
         stages = description["exits"][exit]["path"]
-        if component in components and components[component]["kind"] == "contribution":
+        if component in components and components[component]["kind"] in {"contribution", "pattern"}:
             boundary = check_boundary or components[component]["at"]
             config = {"exits": {exit: {"optimizations": {component: False}}}}
         else:

@@ -11,8 +11,10 @@ def query_components(
     unit: str | None = None,
     kind: str | None = None,
     exit_filter: str | None = None,
+    boundary: str | None = None,
+    operation: str | None = None,
 ) -> dict[str, Any]:
-    """Return registered compiler components filtered by unit, kind, or reachable exit."""
+    """Return registered compiler components matching the requested filters."""
     key = scope.key(compiler)
     desc = scope.values[key].description
     all_components = desc.get("components", {})
@@ -33,6 +35,12 @@ def query_components(
             continue
         if kind is not None and meta.get("kind") != kind:
             continue
+        if boundary is not None and meta.get("at") != boundary:
+            continue
+        if operation is not None:
+            roots = meta.get("operations", [meta.get("operation")])
+            if operation not in roots and "*" not in roots:
+                continue
         if exit_filter is not None:
             at = meta.get("at", "")
             if owner.startswith("exits/"):
