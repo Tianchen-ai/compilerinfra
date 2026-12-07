@@ -17,12 +17,46 @@ def unit(root, folder, source, body):
     (directory / "CMakeLists.txt").write_text(f"compilerinfra_unit(SOURCES {source})\n")
 
 
-def registration(body):
+def registration(body, pattern_at=None):
+    includes = ""
+    definitions = ""
+    if pattern_at is not None:
+        includes = (
+            '#include "mlir/Dialect/Arith/IR/Arith.h"\n'
+            '#include "mlir/IR/Matchers.h"\n'
+            '#include "mlir/IR/PatternMatch.h"\n'
+        )
+        definitions = '''namespace {
+struct AddZero : mlir::OpRewritePattern<mlir::arith::AddIOp> {
+  using OpRewritePattern::OpRewritePattern;
+  mlir::LogicalResult
+  matchAndRewrite(mlir::arith::AddIOp op,
+                  mlir::PatternRewriter &rewriter) const override {
+    if (!mlir::matchPattern(op.getRhs(), mlir::m_Zero()))
+      return rewriter.notifyMatchFailure(op, "right operand is not zero");
+    rewriter.replaceOp(op, op.getLhs());
+    return mlir::success();
+  }
+};
+} // namespace
+'''
+        body += f'''  unit.dialects = [](mlir::DialectRegistry &registry) {{
+    registry.insert<mlir::arith::ArithDialect>();
+  }};
+  unit.patterns.push_back(
+      {{{{"add-zero", "{pattern_at}", PatternKind::Rewrite, {{"arith.addi"}},
+        [](mlir::RewritePatternSet &patterns, mlir::TypeConverter *,
+           const TargetProfile &) {{
+          patterns.add<AddZero>(patterns.getContext());
+        }},
+        false}},
+       COMPILERINFRA_SOURCE}});
+'''
     return (
         '#include "compilerinfra/Assembly.h"\n'
-        '#include "mlir/IR/Verifier.h"\n\n'
+        '#include "mlir/IR/Verifier.h"\n' + includes + "\n"
         "namespace CI_UNIT_NAMESPACE {\nusing namespace compilerinfra;\n"
-        "void bind(Unit &unit) {\n" + body + "}\n}\n"
+        + definitions + "void bind(Unit &unit) {\n" + body + "}\n}\n"
     )
 
 
@@ -62,7 +96,9 @@ def init(directory: str, name: str, version: str = "0.1.0", language: str = "mli
     )
     (root / "AGENTS.md").write_text(
         "Read product.json and the installed compiler layout. "
-        "Register changes in their owning unit. Use the development skill for derivation and measurement.\n"
+        "Register per-op patterns at the owning boundary. Provide general "
+        "conversion patterns alongside specialized patterns. Use explain to "
+        "inspect missed matches. Use the development skill for derivation and measurement.\n"
     )
     unit(root, f"frontend/{language}", "Input.cpp", registration("  (void)unit;\n"))
     (root / f"frontend/{language}/author.py").write_text(
@@ -109,11 +145,10 @@ def add_node(
     for key in [level, name, *parent.split("@"), *boundaries]:
         identifier(key)
     body = (
-        "  auto lower = [](mlir::OpPassManager &, const TargetProfile &) { return llvm::Error::success(); };\n"
         "  auto verify = [](mlir::ModuleOp m, const TargetProfile &) { return mlir::verify(m); };\n"
     )
     for b in boundaries:
-        body += f'  unit.boundaries.push_back({{{{"{b}", lower, verify}}, COMPILERINFRA_SOURCE}});\n'
+        body += f'  unit.boundaries.push_back({{{{"{b}", {{}}, verify}}, COMPILERINFRA_SOURCE}});\n'
     return update(
         directory,
         "nodes",
@@ -126,7 +161,7 @@ def add_node(
         ),
         f"levels/{level}/{name}",
         "lowering/Boundaries.cpp",
-        registration(body),
+        registration(body, f"{name}@{boundaries[0]}" if boundaries else None),
     )
 
 
@@ -143,14 +178,15 @@ def add_exit(
         ["ready"] if boundaries is None else [identifier(b) for b in boundaries]
     )
     body = (
-        "  auto lower = [](mlir::OpPassManager &, const TargetProfile &) { return llvm::Error::success(); };\n"
         "  auto verify = [](mlir::ModuleOp m, const TargetProfile &) { return mlir::verify(m); };\n"
     )
     for b in boundaries:
-        body += f'  unit.boundaries.push_back({{{{"{b}", lower, verify}}, COMPILERINFRA_SOURCE}});\n'
+        body += f'  unit.boundaries.push_back({{{{"{b}", {{}}, verify}}, COMPILERINFRA_SOURCE}});\n'
     body += (
         "  ExitImplementation value;\n"
-        '  value.terminal.operations["builtin.module"] = PrintRule::regionFormat("module {", "}");\n'
+        '  value.terminal.operations["builtin.module"] = PrintRule::regionFormat("module {", "", "", "}", false);\n'
+        '  value.terminal.operations["arith.constant"] = PrintRule::format("$r0 = {value}");\n'
+        '  value.terminal.operations["arith.addi"] = PrintRule::format("$r0 = $0 + $1");\n'
         '  value.terminal.package = [](mlir::DictionaryAttr, const auto &files, llvm::raw_pwrite_stream &out) {\n'
         '    out << files.at(""); return llvm::Error::success(); };\n'
         "  unit.exit = Located<ExitImplementation>{std::move(value), COMPILERINFRA_SOURCE};\n"
@@ -167,7 +203,7 @@ def add_exit(
         ),
         f"exits/{name}",
         "emit/Exit.cpp",
-        registration(body),
+        registration(body, f"{name}@{boundaries[0]}" if boundaries else None),
     )
 
 

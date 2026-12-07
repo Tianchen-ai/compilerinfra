@@ -34,7 +34,13 @@ cmake --build build --target install
 
 节点、出口或前端的登记文件包含 `compilerinfra/Assembly.h`，在 `CI_UNIT_NAMESPACE` 中实现 `void bind(compilerinfra::Unit &unit)`。框架生成对这些函数的强引用。使用 `COMPILERINFRA_SOURCE` 记录登记位置。查看已安装 driver 的 `--layout` 或宿主的 `layout`，可以定位实际登记点、边界次序和生效配置。
 
-节点和出口分别为每个边界登记构造 MLIR pipeline 的函数和 verifier。在边界之前执行 Contribution，使用类型、访问或目标能力决定何时改写。after 引用同一边界上的已登记贡献，afterIfPresent 允许指定缺席的贡献。启用的变换按依赖顺序执行。
+边界登记 verifier，也可登记构造 MLIR pipeline 的函数。Contribution 的 `after` 引用同一边界上的已登记贡献，`afterIfPresent` 允许指定缺席的贡献。启用的贡献按依赖顺序执行。
+
+## 按 op 登记变换
+
+在所属 `Unit::patterns` 中登记名字、完整边界名、根 op 和填充函数。`PatternKind::Rewrite` 向贪心重写器提供局部 pattern。`PatternKind::Conversion` 共享该边界的 `TypeConverter`，由 `DialectGate` 和贡献的 `dynamicOps` 描述转换目标。用类型、访问及目标能力匹配专门的实现，再为仍不合法的 op 注册通用降级。单个 op 无法走快路径时可以独立转换。
+
+通过 `components` 的 `boundary` 和 `operation` 过滤器查找登记。可在对应 scope 的 `optimizations` 映射中切换单个集合。pattern 用 MLIR 的 `notifyMatchFailure` 给出拒绝原因，调用 `compile(..., explain=True)` 可查看匹配事件。MLIR 20 的 Release 转换驱动会报告被拒的 pattern 与 op，失败原因文本在启用上游转换调试回调时可见。脚手架生成默认关闭的局部重写示例，转换写法参见样例插件。
 
 DecisionFamily 定义在真实 IR 上读取、验证和写入决定的合同。FamilyBinding 指定作决定的边界和兑现决定的边界。Strategy 通过 propose 返回单个决定，通过 enumerate 返回有限的结构候选集。未匹配和提案错误有不同的返回值。Realizer 负责改写并消费已选属性。产品在默认配置的 nodes.<node>.decisions 中为每个家族选择完整的 strategies 列表与 realizer，名称使用 unit-path::local-name。一个出口可以在 exits.<exit>.decisions 中替换该条完整选择。可选变换在相应 scope 的 optimizations 映射中启停。目标选项属于 exits.<exit>.options。边界校验和必需变换保留在所有配置里。
 
