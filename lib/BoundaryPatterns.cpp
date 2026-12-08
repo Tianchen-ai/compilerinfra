@@ -1,4 +1,5 @@
 #include "BoundaryPatterns.h"
+#include "mlir/IR/BuiltinDialect.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Transforms/DialectConversion.h"
@@ -105,7 +106,23 @@ public:
   ApplyBoundaryPatterns(BoundaryPatterns stage, PatternObserver observe)
       : stage(std::move(stage)), observe(std::move(observe)) {}
 
+  void getDependentDialects(DialectRegistry &registry) const override {
+    if (stage.dependentDialects)
+      stage.dependentDialects(registry);
+    for (const auto &set : stage.enabled)
+      if (set.dependentDialects)
+        set.dependentDialects(registry);
+  }
+
   void runOnOperation() override {
+    if (observe)
+      for (const auto &set : stage.enabled)
+        if (set.dependentDialects)
+          observe(llvm::json::Object{
+              {"action", "pattern_dependencies"},
+              {"boundary", stage.at},
+              {"implementation", set.name},
+              {"dependent_dialects", declaredDialectNames(set.dependentDialects)}});
     ModuleOp module = getOperation();
     ExplainPatterns listener(stage.at, observe);
     if (llvm::any_of(stage.enabled, [](const auto &set) { return !isConversion(set); })) {
@@ -162,6 +179,18 @@ private:
   PatternObserver observe;
 };
 } // namespace
+
+llvm::json::Array
+compilerinfra::detail::declaredDialectNames(const RegisterDialects &declare) {
+  DialectRegistry registry;
+  if (declare)
+    declare(registry);
+  llvm::json::Array names;
+  for (auto name : registry.getDialectNames())
+    if (name != BuiltinDialect::getDialectNamespace())
+      names.emplace_back(name.str());
+  return names;
+}
 
 bool BoundaryPatterns::converts() const {
   return !gate.allowedDialects.empty() || !gate.illegalDialects.empty() ||

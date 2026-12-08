@@ -102,6 +102,7 @@ struct Boundary {
   ModelPasses lower;
   ModelCheck verify;
   DialectGate gate = {};
+  RegisterDialects dependentDialects = {};
 };
 struct Contribution {
   std::string name, at;
@@ -123,6 +124,7 @@ struct PatternContribution {
   bool enabled = true;
   // Adds requirements to the target while this conversion set is enabled.
   std::map<std::string, OpLegality> dynamicOps;
+  RegisterDialects dependentDialects = {};
 };
 struct FamilyBinding {
   DecisionFamily family;

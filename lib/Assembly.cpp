@@ -167,6 +167,9 @@ llvm::Error collect(const Object &manifest, const Unit &u, Components &c) {
       gate["dynamic_ops"] = std::move(dynamicOps);
     if (!gate.empty())
       (*c.catalog.getObject(at))["dialect_gate"] = std::move(gate);
+    if (b.value.dependentDialects)
+      (*c.catalog.getObject(at))["dependent_dialects"] =
+          detail::declaredDialectNames(b.value.dependentDialects);
     c.boundaries[at] = &b;
   }
   if (u.exit) {
@@ -262,7 +265,10 @@ llvm::Error collect(const Object &manifest, const Unit &u, Components &c) {
       dynamicOps.emplace_back(op);
     if (!dynamicOps.empty())
       item["dynamic_ops"] = std::move(dynamicOps);
-    c.patterns.emplace(id, set);
+    if (set.dependentDialects)
+      item["dependent_dialects"] =
+          detail::declaredDialectNames(set.dependentDialects);
+    c.patterns.emplace(id, set).first->second.name = id;
   }
   for (auto &[v, s] : u.families) {
     auto id = u.qualify(v.family.name);
@@ -968,7 +974,8 @@ llvm::Expected<Compiler> Assembly::link(const Object &manifest,
               PassGroup::optimization(id, wrap(v.build), enabled));
         }
         auto patterns = std::make_shared<detail::BoundaryPatterns>(
-            detail::BoundaryPatterns{at, spec.gate, {}, profile});
+            detail::BoundaryPatterns{at, spec.gate, {}, profile,
+                                     spec.dependentDialects});
         for (const auto &[id, set] : c.patterns)
           if (set.at == at && available(id) &&
               opts.getBoolean(id).value_or(set.enabled)) {
