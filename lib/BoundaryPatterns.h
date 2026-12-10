@@ -5,6 +5,7 @@
 namespace compilerinfra::detail {
 
 llvm::json::Array declaredDialectNames(const RegisterDialects &);
+std::set<std::string> patternOperations(mlir::RewritePatternSet &);
 
 struct BoundaryPatterns {
   std::string at;

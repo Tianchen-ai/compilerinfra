@@ -44,7 +44,7 @@ struct AddZero : mlir::OpRewritePattern<mlir::arith::AddIOp> {
     registry.insert<mlir::arith::ArithDialect>();
   }};
   unit.patterns.push_back(
-      {{{{"add-zero", "{pattern_at}", PatternKind::Rewrite, {{"arith.addi"}},
+      {{{{"add-zero", "{pattern_at}", PatternKind::Rewrite,
         [](mlir::RewritePatternSet &patterns, mlir::TypeConverter *,
            const TargetProfile &) {{
           patterns.add<AddZero>(patterns.getContext());

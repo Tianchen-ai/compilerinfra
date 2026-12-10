@@ -40,7 +40,7 @@ cmake --build build --target install
 
 在所属 `Unit::patterns` 中登记名字、完整边界名、根 op 和填充函数。`PatternKind::Rewrite` 向贪心重写器提供局部 pattern。`PatternKind::Conversion` 共享该边界的 `TypeConverter`，由 `DialectGate` 和贡献的 `dynamicOps` 描述转换目标。用类型、访问及目标能力匹配专门的实现，再为仍不合法的 op 注册通用降级。单个 op 无法走快路径时可以独立转换。
 
-通过 `components` 的 `boundary` 和 `operation` 过滤器查找登记。可在对应 scope 的 `optimizations` 映射中切换单个集合。pattern 用 MLIR 的 `notifyMatchFailure` 给出拒绝原因，调用 `compile(..., explain=True)` 可查看匹配事件。MLIR 20 的 Release 转换驱动会报告被拒的 pattern 与 op，失败原因文本在启用上游转换调试回调时可见。脚手架生成默认关闭的局部重写示例，转换写法参见样例插件。
+通过 `components` 的 `boundary` 和 `operation` 过滤器查找登记。框架用当前出口配置填充 pattern 集，从根 op、接口或 trait 推导匹配的 op。依赖目标能力的 pattern 集在相应能力配置后才会列出 op。可在对应 scope 的 `optimizations` 映射中切换单个集合。pattern 用 MLIR 的 `notifyMatchFailure` 给出拒绝原因，调用 `compile(..., explain=True)` 可在 Release 构建中查看匹配事件和原因。脚手架生成默认关闭的局部重写示例，转换写法参见样例插件。
 
 DecisionFamily 定义在真实 IR 上读取、验证和写入决定的合同。FamilyBinding 指定作决定的边界和兑现决定的边界。Strategy 通过 propose 返回单个决定，通过 enumerate 返回有限的结构候选集。未匹配和提案错误有不同的返回值。Realizer 负责改写并消费已选属性。产品在默认配置的 nodes.<node>.decisions 中为每个家族选择完整的 strategies 列表与 realizer，名称使用 unit-path::local-name。一个出口可以在 exits.<exit>.decisions 中替换该条完整选择。可选变换在相应 scope 的 optimizations 映射中启停。目标选项属于 exits.<exit>.options。边界校验和必需变换保留在所有配置里。
 

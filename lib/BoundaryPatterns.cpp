@@ -1,9 +1,11 @@
 #include "BoundaryPatterns.h"
+#include "mlir/Config/mlir-config.h"
 #include "mlir/IR/BuiltinDialect.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Transforms/DialectConversion.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
+#include "llvm/ADT/ScopeExit.h"
 
 using namespace compilerinfra;
 using namespace compilerinfra::detail;
@@ -71,12 +73,8 @@ public:
                           function_ref<void(Diagnostic &)> callback) override {
     Diagnostic diagnostic(loc, DiagnosticSeverity::Remark);
     callback(diagnostic);
-    report(diagnostic);
-  }
-
-  void report(Diagnostic &diagnostic) {
     reason = diagnostic.str();
-    publish(diagnostic.getLocation(), "pattern_match_failure", reason);
+    publish(loc, "pattern_match_failure", reason);
   }
 
 private:
@@ -97,6 +95,40 @@ private:
   const PatternObserver &emit;
   LocationAttr location;
   std::string reason;
+};
+
+// MLIR 20 installs its rollback listener on the rewriter and only delivers
+// match-failure reasons to ConversionConfig::notifyCallback under LLVM_DEBUG.
+// Keep its listener in the chain for IR changes and receive the reason here.
+class ExplainConversionPattern final : public RewritePattern {
+public:
+  ExplainConversionPattern(std::unique_ptr<RewritePattern> pattern,
+                           ExplainPatterns &explain)
+      : RewritePattern(*pattern), pattern(std::move(pattern)), explain(explain) {}
+
+  LogicalResult matchAndRewrite(Operation *op,
+                                PatternRewriter &rewriter) const override {
+    struct Listener : RewriterBase::ForwardingListener {
+      Listener(OpBuilder::Listener *original, ExplainPatterns &explain)
+          : ForwardingListener(original), explain(explain) {}
+
+      void notifyMatchFailure(
+          Location loc, function_ref<void(Diagnostic &)> callback) override {
+        explain.notifyMatchFailure(loc, callback);
+      }
+
+      ExplainPatterns &explain;
+    };
+    auto *original = rewriter.getListener();
+    Listener listener(original, explain);
+    rewriter.setListener(&listener);
+    auto restore = llvm::make_scope_exit([&] { rewriter.setListener(original); });
+    return pattern->matchAndRewrite(op, rewriter);
+  }
+
+private:
+  std::unique_ptr<RewritePattern> pattern;
+  ExplainPatterns &explain;
 };
 
 class ApplyBoundaryPatterns
@@ -151,13 +183,12 @@ public:
     RewritePatternSet patterns(&getContext());
     populate(patterns, &converter);
     ConversionConfig config;
-    config.listener = observe ? &listener : nullptr;
-    auto notify = [&](Diagnostic &diagnostic) {
-      // LLVM 20 has a separate, debug-only conversion match-failure hook.
-      listener.report(diagnostic);
-    };
-    if (observe)
-      config.notifyCallback = notify;
+    if (observe) {
+      config.listener = &listener;
+      for (auto &pattern : patterns.getNativePatterns())
+        pattern =
+            std::make_unique<ExplainConversionPattern>(std::move(pattern), listener);
+    }
     ScopedDiagnosticHandler diagnostics(&getContext(), [&](Diagnostic &d) {
       if (d.getSeverity() == DiagnosticSeverity::Error &&
           llvm::StringRef(d.str()).starts_with("failed to legalize operation"))
@@ -179,6 +210,32 @@ private:
   PatternObserver observe;
 };
 } // namespace
+
+std::set<std::string>
+compilerinfra::detail::patternOperations(RewritePatternSet &patterns) {
+  std::set<std::string> operations;
+  for (const auto &pattern : patterns.getNativePatterns()) {
+    if (auto root = pattern->getRootKind()) {
+      operations.insert(root->getStringRef().str());
+      continue;
+    }
+    auto interface = pattern->getRootInterfaceID();
+    auto trait = pattern->getRootTraitID();
+    if (!interface && !trait) {
+      operations.insert("*");
+      continue;
+    }
+    for (auto op : patterns.getContext()->getRegisteredOperations())
+      if (interface ? op.hasInterface(*interface) : op.hasTrait(*trait))
+        operations.insert(op.getStringRef().str());
+  }
+#if MLIR_ENABLE_PDL_IN_PATTERNMATCH
+  // PDL has no native root metadata. Keep the provider visible in op queries.
+  if (patterns.getPDLPatterns().getModule())
+    operations.insert("*");
+#endif
+  return operations;
+}
 
 llvm::json::Array
 compilerinfra::detail::declaredDialectNames(const RegisterDialects &declare) {

@@ -28,7 +28,7 @@ llvm::Error Assembly::loadPlugin(llvm::StringRef filename) {
     return createStringError("cannot load plugin " + path);
   std::shared_ptr<void> handle(
       lib, [](void *h) { FreeLibrary(static_cast<HMODULE>(h)); });
-  auto symbol = GetProcAddress(lib, "ci_plugin_register_v2");
+  auto symbol = GetProcAddress(lib, "ci_plugin_register_v3");
 #else
   int flags = RTLD_NOW | RTLD_LOCAL;
 #if defined(__linux__) && defined(RTLD_DEEPBIND)
@@ -40,10 +40,11 @@ llvm::Error Assembly::loadPlugin(llvm::StringRef filename) {
   if (!lib)
     return createStringError(path + ": " + dlerror());
   std::shared_ptr<void> handle(lib, dlclose);
-  auto symbol = dlsym(lib, "ci_plugin_register_v2");
+  auto symbol = dlsym(lib, "ci_plugin_register_v3");
 #endif
   if (!symbol)
-    return createStringError(path + ": missing ci_plugin_register_v2");
+    return createStringError(
+        path + ": expected ci_plugin_register_v3; rebuild with the product SDK");
   Plugin p{{}, nullptr, path};
   PluginContext ctx{
       &p, [](void *out, const PluginDescriptor *desc, PluginBind bind) {

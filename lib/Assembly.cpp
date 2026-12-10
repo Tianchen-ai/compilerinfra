@@ -1,6 +1,7 @@
 #include "BoundaryPatterns.h"
 #include "DecisionProgram.h"
 #include "mlir/IR/Verifier.h"
+#include "mlir/Transforms/DialectConversion.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/VersionTuple.h"
 #include <cmath>
@@ -249,8 +250,8 @@ llvm::Error collect(const Object &manifest, const Unit &u, Components &c) {
   for (const auto &[set, source] : u.patterns) {
     auto id = u.qualify(set.name);
     bool conversion = set.kind == PatternKind::Conversion;
-    if (!local(set.at) || set.name.empty() || set.operations.empty() ||
-        !set.populate || (!conversion && !set.dynamicOps.empty()) ||
+    if (!local(set.at) || set.name.empty() || !set.populate ||
+        (!conversion && !set.dynamicOps.empty()) ||
         llvm::any_of(set.dynamicOps, [](const auto &entry) {
           return entry.first.empty() || !entry.second;
         }))
@@ -259,7 +260,7 @@ llvm::Error collect(const Object &manifest, const Unit &u, Components &c) {
       return err;
     auto &item = *c.catalog.getObject(id);
     item["pattern_kind"] = conversion ? "conversion" : "rewrite";
-    item["operations"] = Array(set.operations);
+    item["operations_by_exit"] = Object{};
     Array dynamicOps;
     for (const auto &[op, _] : set.dynamicOps)
       dynamicOps.emplace_back(op);
@@ -923,6 +924,9 @@ llvm::Expected<Compiler> Assembly::link(const Object &manifest,
         t.semanticReferences.emplace(id, std::move(resolved));
       }
       (*status)["semantic_references"] = std::move(references);
+      // Discover providers for this profile even if an optimization is off.
+      std::map<std::string, std::vector<const PatternContribution *>>
+          patternCatalog;
       std::map<std::string, detail::DecisionProgram> pending;
       std::set<std::string> chosen;
       FamilyBindings pathBindings;
@@ -976,12 +980,15 @@ llvm::Expected<Compiler> Assembly::link(const Object &manifest,
         auto patterns = std::make_shared<detail::BoundaryPatterns>(
             detail::BoundaryPatterns{at, spec.gate, {}, profile,
                                      spec.dependentDialects});
-        for (const auto &[id, set] : c.patterns)
-          if (set.at == at && available(id) &&
-              opts.getBoolean(id).value_or(set.enabled)) {
+        for (const auto &[id, set] : c.patterns) {
+          if (set.at != at || !available(id))
+            continue;
+          patternCatalog[at].push_back(&set);
+          if (opts.getBoolean(id).value_or(set.enabled)) {
             patterns->enabled.push_back(set);
             chosen.insert(id);
           }
+        }
         stage.verifyOutput = [verify = spec.verify, patterns](mlir::ModuleOp m) {
           if (mlir::failed(patterns->verify(m)))
             return mlir::failure();
@@ -1080,6 +1087,39 @@ llvm::Expected<Compiler> Assembly::link(const Object &manifest,
         for (auto &add : dialects)
           add(r);
       };
+      if (!patternCatalog.empty()) {
+        mlir::DialectRegistry registry;
+        if (front.registerDialects)
+          front.registerDialects(registry);
+        t.registerDialects(registry);
+        for (const auto &entry : *e.getArray("path")) {
+          const auto &boundary =
+              c.boundaries.at(entry.getAsString()->str())->value;
+          if (boundary.dependentDialects)
+            boundary.dependentDialects(registry);
+        }
+        for (const auto &[at, sets] : patternCatalog)
+          for (const auto *set : sets)
+            if (set->dependentDialects)
+              set->dependentDialects(registry);
+        mlir::MLIRContext context(registry,
+                                  mlir::MLIRContext::Threading::DISABLED);
+        context.loadAllAvailableDialects();
+        for (const auto &[at, sets] : patternCatalog) {
+          mlir::TypeConverter converter;
+          converter.addConversion([](mlir::Type type) { return type; });
+          for (const auto *set : sets) {
+            mlir::RewritePatternSet patterns(&context);
+            set->populate(patterns,
+                          set->kind == PatternKind::Conversion ? &converter
+                                                               : nullptr,
+                          *profile);
+            auto &meta = *c.catalog.getObject(set->name);
+            (*meta.getObject("operations_by_exit"))[name] =
+                Array(detail::patternOperations(patterns));
+          }
+        }
+      }
       auto &verify = t.stages.back().verifyOutput;
       verify = [prior = verify, printer = t.printer, profile](mlir::ModuleOp m) {
         if (mlir::failed(prior(m)))
@@ -1172,6 +1212,14 @@ llvm::Expected<Compiler> Assembly::link(const Object &manifest,
     }
   }
   description["configuration"] = Object(config);
+  for (const auto &[id, set] : c.patterns) {
+    auto &meta = *c.catalog.getObject(id);
+    std::set<std::string> operations;
+    for (const auto &[exit, roots] : *meta.getObject("operations_by_exit"))
+      for (const auto &root : *roots.getAsArray())
+        operations.insert(root.getAsString()->str());
+    meta["operations"] = Array(operations);
+  }
   description["components"] = std::move(c.catalog);
   description["selected"] = std::move(selected);
   return Compiler::create(std::move(front), std::move(exits),

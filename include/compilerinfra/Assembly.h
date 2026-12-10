@@ -114,8 +114,6 @@ enum class PatternKind { Conversion, Rewrite };
 struct PatternContribution {
   std::string name, at;
   PatternKind kind;
-  // Root op names for discovery. Use "*" for a match-any pattern.
-  std::vector<std::string> operations;
   // Conversion sets share the boundary's (initially identity) converter.
   // Local rewrite sets receive nullptr.
   std::function<void(mlir::RewritePatternSet &, mlir::TypeConverter *,

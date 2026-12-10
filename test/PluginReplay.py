@@ -24,9 +24,11 @@ def run(product, plugin, prefix):
     shutil.copytree(Path(__file__).parent / "plugin_product" / "frontend" / "mlir", assets)
     ir = b"module { %c = arith.constant 11 : i32 }"
     with Compiler(library) as compiler:
-        plugins = compiler.describe()["plugins"]
+        description = compiler.describe()
+        plugins = description["plugins"]
         assert [p["name"] for p in plugins] == ["sample"]
         assert plugins[0]["summary"] == "Emit a sum for each integer constant"
+        assert description["components"]["plugin/sample::double"]["operations"] == ["arith.constant"]
         checkpoint, _ = compiler.compile(ir, exit="text", through="math@selected", text=True, explain=True)
         package, _ = compiler.compile_replay(checkpoint, exit="text", after="math@selected")
         assert unpack(package)[0]["root_sha256"] == hashlib.sha256(ir).hexdigest()
@@ -35,6 +37,13 @@ def run(product, plugin, prefix):
         package, report = compiler.compile_replay(edited, exit="text", after="math@selected")
         header, payload = unpack(package)
         assert b"13" in payload and b"sample_add" in payload
+        assert any(
+            event["action"] == "pattern_match_failure"
+            and event["boundary"] == "text@ready"
+            and event["operation"] == "arith.constant"
+            and event["reason"] == "sample conversion declined"
+            for event in report["events"]
+        )
         assert header["replayed_from"] == report["replayed_from"] == "math@selected"
         assert header["root_sha256"] == hashlib.sha256(edited).hexdigest()
         # A valid caller-supplied root overrides the handle's known origin.

@@ -37,8 +37,11 @@ def query_components(
             continue
         if boundary is not None and meta.get("at") != boundary:
             continue
+        by_exit = meta.get("operations_by_exit")
         if operation is not None:
             roots = meta.get("operations", [meta.get("operation")])
+            if exit_filter is not None and by_exit is not None:
+                roots = by_exit.get(exit_filter, [])
             if operation not in roots and "*" not in roots:
                 continue
         if exit_filter is not None:
@@ -49,6 +52,8 @@ def query_components(
             elif at and exit_path is not None and at not in exit_path:
                 continue
         entry = dict(meta)
+        if exit_filter is not None and by_exit is not None:
+            entry["operations"] = by_exit.get(exit_filter, [])
         if cid in locations:
             entry["source"] = locations[cid]
         matched[cid] = entry

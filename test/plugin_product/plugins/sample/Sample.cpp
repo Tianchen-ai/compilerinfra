@@ -10,6 +10,16 @@ using namespace mlir;
 namespace {
 constexpr llvm::StringLiteral expanded = "sample.expanded";
 
+struct RejectConstant : OpConversionPattern<arith::ConstantOp> {
+  RejectConstant(TypeConverter &converter, MLIRContext *context)
+      : OpConversionPattern(converter, context, 2) {}
+
+  LogicalResult matchAndRewrite(arith::ConstantOp c, OpAdaptor,
+                                ConversionPatternRewriter &rewriter) const override {
+    return rewriter.notifyMatchFailure(c, "sample conversion declined");
+  }
+};
+
 struct DoubleConstant : OpConversionPattern<arith::ConstantOp> {
   using OpConversionPattern::OpConversionPattern;
   LogicalResult matchAndRewrite(arith::ConstantOp c, OpAdaptor,
@@ -37,10 +47,10 @@ PluginDescriptor describe() {
 void bind(Unit &u) {
   PatternContribution doubling{
       "double", "text@ready", PatternKind::Conversion,
-      {arith::ConstantOp::getOperationName().str()},
       [](RewritePatternSet &patterns, TypeConverter *converter,
          const TargetProfile &) {
-        patterns.add<DoubleConstant>(*converter, patterns.getContext());
+        patterns.add<RejectConstant, DoubleConstant>(*converter,
+                                                      patterns.getContext());
       }};
   doubling.dynamicOps[arith::ConstantOp::getOperationName().str()] =
       [](Operation *op, const TargetProfile &) {
