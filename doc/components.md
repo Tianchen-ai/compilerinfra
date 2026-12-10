@@ -38,7 +38,7 @@ cmake --build build --target install
 
 ## 按 op 登记变换
 
-在所属 `Unit::patterns` 中登记名字、完整边界名、根 op 和填充函数。`PatternKind::Rewrite` 向贪心重写器提供局部 pattern。`PatternKind::Conversion` 共享该边界的 `TypeConverter`，由 `DialectGate` 和贡献的 `dynamicOps` 描述转换目标。用类型、访问及目标能力匹配专门的实现，再为仍不合法的 op 注册通用降级。单个 op 无法走快路径时可以独立转换。
+在所属 `Unit::patterns` 中登记 `name`、完整边界名 `at`、`kind` 和填充函数 `populate`。`PatternKind::Rewrite` 向贪心重写器提供局部 pattern。`PatternKind::Conversion` 共享该边界的 `TypeConverter`，由 `DialectGate` 和贡献的 `dynamicOps` 描述转换目标。用类型、访问及目标能力匹配专门的实现，再为仍不合法的 op 注册通用降级。单个 op 无法走快路径时可以独立转换。
 
 通过 `components` 的 `boundary` 和 `operation` 过滤器查找登记。框架用当前出口配置填充 pattern 集，从根 op、接口或 trait 推导匹配的 op。依赖目标能力的 pattern 集在相应能力配置后才会列出 op。可在对应 scope 的 `optimizations` 映射中切换单个集合。pattern 用 MLIR 的 `notifyMatchFailure` 给出拒绝原因，调用 `compile(..., explain=True)` 可在 Release 构建中查看匹配事件和原因。脚手架生成默认关闭的局部重写示例，转换写法参见样例插件。
 

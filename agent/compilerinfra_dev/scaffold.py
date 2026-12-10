@@ -43,14 +43,16 @@ struct AddZero : mlir::OpRewritePattern<mlir::arith::AddIOp> {
         body += f'''  unit.dialects = [](mlir::DialectRegistry &registry) {{
     registry.insert<mlir::arith::ArithDialect>();
   }};
-  unit.patterns.push_back(
-      {{{{"add-zero", "{pattern_at}", PatternKind::Rewrite,
-        [](mlir::RewritePatternSet &patterns, mlir::TypeConverter *,
-           const TargetProfile &) {{
-          patterns.add<AddZero>(patterns.getContext());
-        }},
-        false}},
-       COMPILERINFRA_SOURCE}});
+  PatternContribution addZero;
+  addZero.name = "add-zero";
+  addZero.at = "{pattern_at}";
+  addZero.kind = PatternKind::Rewrite;
+  addZero.populate = [](mlir::RewritePatternSet &patterns, mlir::TypeConverter *,
+                       const TargetProfile &) {{
+    patterns.add<AddZero>(patterns.getContext());
+  }};
+  addZero.enabled = false;
+  unit.patterns.push_back({{std::move(addZero), COMPILERINFRA_SOURCE}});
 '''
     return (
         '#include "compilerinfra/Assembly.h"\n'
